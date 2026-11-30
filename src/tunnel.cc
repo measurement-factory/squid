@@ -1102,6 +1102,13 @@ TunnelStateData::startAdaptationAccessCheck()
     // ends (e.g., EOF) or stays idle for read_timeout.
     Assure(!client.adaptationAccessCheckPending);
 
+    // XXX: Decide whether this fake transaction should share master transaction
+    // with the "parent" CONNECT transaction:
+    // * yes: Add MasterXaction::MakePortless<...initTunnelAdaptation>...
+    //        and access.log logging code (at least).
+    // * no: Explain how tunnel adaptation decisions are going to be relayed in
+    //       access.log records that already relay CONNECT adaptation decisions.
+
     const HttpRequest::Pointer fakePutRequest = request->clone();
     fakePutRequest->method = Http::METHOD_PUT;
     // XXX: A PUT request with an absolute URL needs a URL scheme, but the Uri
