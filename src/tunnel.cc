@@ -1104,6 +1104,13 @@ TunnelStateData::startAdaptationAccessCheck()
 
     const HttpRequest::Pointer fakePutRequest = request->clone();
     fakePutRequest->method = Http::METHOD_PUT;
+    // XXX: A PUT request with an absolute URL needs a URL scheme, but the Uri
+    // object cloned above lacks one because CONNECT URLs do not have an
+    // explicit scheme. Consider using a relative URL instead of specifying a
+    // likely incorrect fake scheme OR send a "whether Squid is bumping" signal
+    // by selecting from `http` and `https` schemes.
+    fakePutRequest->url.setScheme(AnyP::PROTO_HTTP);
+
     const HttpReply::Pointer fakeOkReply = new HttpReply;
     fakeOkReply->sline.set(Http::ProtocolVersion(), Http::scOkay);
 
