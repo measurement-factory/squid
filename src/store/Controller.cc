@@ -634,6 +634,13 @@ Store::Controller::transientsDisconnect(MemObject::XitTable &xitTable)
 }
 
 void
+Store::Controller::transientsSwitchTo(StoreEntry &entry, MemObject::XitTable &xitTable)
+{
+    if (transients)
+        transients->attachToIo(entry, xitTable);
+}
+
+void
 Store::Controller::updateCompletedByFreshResponse(MemObject::XitTable &xitTable)
 {
     if (transients)

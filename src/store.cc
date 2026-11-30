@@ -643,9 +643,11 @@ StoreEntry::setPublicKey(const KeyScope scope)
     Assure(scope == ksDefault || scope == ksRevalidation);
 
     if (key && !EBIT_TEST(flags, KEY_PRIVATE)) {
-        if (publicKeyScope() == scope)
+        const auto publicKeyStatus = publicKeyScope();
+        // ksDefault -> ksRevalitation switch is not supported
+        Assure(publicKeyStatus != ksDefaultEqual || scope != ksRevalidation);
+        if ((publicKeyStatus == ksDefaultEqual && scope == ksDefault) || (publicKeyStatus == ksRevalidationEqual && scope == ksRevalidation))
             return true; // Nothing to do: Already have a public key with the requested scope.
-
         // TODO: Address the following concern when adding support for SMP
         // collapsed revalidation (which implies `transients` existence): Our
         // public key K1 implies that we are in `transients`, indexed under K1.
@@ -672,13 +674,17 @@ StoreEntry::setPublicKey(const KeyScope scope)
     assert(!EBIT_TEST(flags, RELEASE_REQUEST));
 
     try {
-        EntryGuard newVaryMarker(adjustVary(), "setPublicKey+failure");
+        EntryGuard newVaryMarker(adjustVary(scope), "setPublicKey+failure");
         const cache_key *pubKey = calcPublicKey(scope);
-        Store::Root().evictIfFound(pubKey);
-        Store::CollapsedEntryTransientsState collapsedEntryState(this);
-        Store::Root().addWriting(this, pubKey);
-        collapsedEntryState.release();
-        forcePublicKey(pubKey);
+        if (!publicKey() || storeKeyHashCmp(pubKey, publicKey()) != 0) {
+            // XXX: temporarily disabled: otherwise Store::Root().transientsSwitchTo())
+            // in adjustVary() does not have an effect. (Initially added at bag0 commit 7e8a925)
+            // Store::Root().evictIfFound(pubKey);
+            Store::CollapsedEntryTransientsState collapsedEntryState(this);
+            Store::Root().addWriting(this, pubKey);
+            collapsedEntryState.release();
+            forcePublicKey(pubKey);
+        } // else already done in adjustVary()
         newVaryMarker.unlockAndReset("setPublicKey+success");
         return true;
     } catch (const std::exception &ex) {
@@ -689,13 +695,19 @@ StoreEntry::setPublicKey(const KeyScope scope)
 
 /// current public key scope
 /// \prec This entry is public.
-KeyScope
+KeyScopeStatus
 StoreEntry::publicKeyScope() const
 {
     const auto pubKey = publicKey();
     assert(pubKey);
-    // TODO: Consider storing ksRevalidation as a flag to avoid this slow key computation.
-    return storeKeyHashCmp(pubKey, calcPublicKey(ksDefault)) == 0 ? ksDefault : ksRevalidation;
+
+    if (mem_obj && mem_obj->request && (mem_obj->vary_headers != mem_obj->request->vary_headers)) // vary changed
+        return ksOther;
+    if (storeKeyHashCmp(pubKey, calcPublicKey(ksDefault)) == 0)
+        return ksDefaultEqual;
+    if (storeKeyHashCmp(pubKey, calcPublicKey(ksRevalidation)) == 0)
+        return ksRevalidationEqual;
+    return ksOther;
 }
 
 /// Unconditionally sets public key for this store entry.
@@ -738,7 +750,7 @@ StoreEntry::calcPublicKey(const KeyScope keyScope) const
 /// \returns new (locked) Vary marker StoreEntry or, if none was needed, nil
 /// \throws std::exception on failures
 StoreEntry *
-StoreEntry::adjustVary()
+StoreEntry::adjustVary(const KeyScope scope)
 {
     assert(mem_obj);
 
@@ -757,8 +769,10 @@ StoreEntry::adjustVary()
              * to record the new variance key
              */
             request->vary_headers.clear();       /* free old "bad" variance key */
-            if (StoreEntry *pe = storeGetPublic(mem_obj->storeId(), mem_obj->method))
-                pe->release(true);
+            if (StoreEntry *pe = storeGetPublic(mem_obj->storeId(), mem_obj->method)) {
+                if (pe != this)
+                    pe->release(true);
+            }
         }
 
         /* Make sure the request knows the variance status */
@@ -768,9 +782,30 @@ StoreEntry::adjustVary()
 
     // TODO: storeGetPublic() calls below may create unlocked entries.
     // We should add/use storeHas() API or lock/unlock those entries.
-    if (!mem_obj->vary_headers.isEmpty() && !storeGetPublic(mem_obj->storeId(), mem_obj->method)) {
+    if (!mem_obj->vary_headers.isEmpty()) {
+        auto entry = storeGetPublic(mem_obj->storeId(), mem_obj->method);
+
+        MemObject::XitTable xitTable;
+        if (entry == this && scope == ksDefault && hittingRequiresCollapsing()) {
+            // special handling of collapsed entries since they clash with
+            // Vary marker entries
+            const auto pubKeyWithVary = calcPublicKey(scope);
+            Assure(storeKeyHashCmp(key, pubKeyWithVary) != 0);
+            // will reuse the collapsed transients slot in Vary entry
+            xitTable = mem_obj->xitTable;
+            mem_obj->xitTable.close();
+            Store::Root().evictIfFound(pubKeyWithVary);
+            // assign a new Vary-based key to this entry
+            forcePublicKey(pubKeyWithVary);
+            Store::Root().addWriting(this, pubKeyWithVary);
+            entry = nullptr;
+        }
+
+        if (!entry) {
         /* Create "vary" base object */
         StoreEntry *pe = storeCreateEntry(mem_obj->storeId(), mem_obj->logUri(), request->flags, request->method);
+        if (xitTable.isOpen())
+            Store::Root().transientsSwitchTo(*pe, xitTable);
         // XXX: storeCreateEntry() already tries to make `pe` public under
         // certain conditions. If those conditions do not apply to Vary markers,
         // then refactor to call storeCreatePureEntry() above.  Otherwise,
@@ -811,6 +846,7 @@ StoreEntry::adjustVary()
         pe->completeSuccessfully("wrote the entire Vary marker object");
 
         return pe;
+        }
     }
     return nullptr;
 }
@@ -1829,7 +1865,7 @@ char const *
 StoreEntry::getSerialisedMetaData(size_t &length) const
 {
     Assure(publicKey());
-    Assure(publicKeyScope() == ksDefault);
+    Assure(publicKeyScope() == ksDefaultEqual);
     return static_cast<const char *>(Store::PackSwapMeta(*this, length).release());
 }
 

@@ -20,6 +20,13 @@ typedef enum {
     ksRevalidation
 } KeyScope;
 
+/// the result of comparing two public keys
+typedef enum {
+    ksDefaultEqual = 0, ///< keys are equal with ksDefault scope
+    ksRevalidationEqual, ///< keys are equal with ksRevalidation scope
+    ksOther ///< keys are different
+} KeyScopeStatus;
+
 cache_key *storeKeyDup(const cache_key *);
 cache_key *storeKeyCopy(cache_key *, const cache_key *);
 void storeKeyFree(const cache_key *);

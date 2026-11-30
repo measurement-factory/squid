@@ -215,6 +215,15 @@ Transients::monitorIo(StoreEntry *e, const cache_key *key, const Store::IoStatus
     }
 }
 
+void
+Transients::attachToIo(StoreEntry &entry, MemObject::XitTable &xitTable)
+{
+    Assure(xitTable.isOpen());
+    Assure(!entry.mem_obj->xitTable.isOpen());
+    entry.mem_obj->xitTable = xitTable;
+    locals->at(xitTable.index) = &entry;
+}
+
 /// creates a new Transients entry
 void
 Transients::addEntry(StoreEntry *e, const cache_key *key, const Store::IoStatus direction)
