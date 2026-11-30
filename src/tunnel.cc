@@ -1068,8 +1068,9 @@ tunnelStartShoveling(TunnelStateData *tunnelState)
         Assure(!tunnelState->server.len);
         if (!tunnelState->server.len)
             tunnelState->copyServerBytes();
-        // TODO: Remove this dead else branch. Move its "Tunnel server PUSH Payload" debugs() before the copyServerBytes().
         else {
+            // TODO: Remove this dead else branch. Move its "Tunnel server PUSH Payload" debugs() before the copyServerBytes().
+            Assure(!"XXX: unreachable code");
             debugs(26, DBG_DATA, "Tunnel server PUSH Payload: \n" << Raw("", tunnelState->server.buf, tunnelState->server.len) << "\n----------");
             tunnelState->copy(tunnelState->server.len, tunnelState->server, tunnelState->client, TunnelStateData::WriteClientDone);
         }
