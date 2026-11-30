@@ -145,11 +145,7 @@ public:
      * userinfo@ field from RFC 3986 defined authority segments
      * when the protocol scheme is http: or https:.
      */
-    SBuf &absolute() const;
-
-    /// implements absolute()
-    /// \param allowUserInfo whether userinfo@ (if any) should be included
-    SBuf createAbsolute(bool allowUserInfo) const;
+    SBuf absolute(bool prohibitUserInfo = false) const;
 
     /// RFC 3986 section 4.2 relative reference called 'absolute-path'.
     SBuf &absolutePath() const;
@@ -162,6 +158,10 @@ private:
 
     SBuf parseHost(Parser::Tokenizer &) const;
     int parsePort(Parser::Tokenizer &) const;
+
+    /// implements absolute()
+    /// \param allowUserInfo whether userinfo@ (if any) should be included
+    SBuf createAbsolute(bool allowUserInfo) const;
 
     /**
      \par

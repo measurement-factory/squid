@@ -728,9 +728,6 @@ AnyP::Uri::authority(bool requirePort) const
 SBuf
 AnyP::Uri::createAbsolute(bool allowUserInfo) const
 {
-    if (userInfo().isEmpty() && !absolute_.isEmpty())
-        return absolute_;
-
     // TODO: most URL will be much shorter, avoid allocating this much
     SBuf absUrl;
     absUrl.reserveCapacity(MAX_URL);
@@ -753,20 +750,18 @@ AnyP::Uri::createAbsolute(bool allowUserInfo) const
     }
     absUrl.append(absolutePath());
 
-    if (userInfo().isEmpty())
-        absolute_ = absUrl;
-
     return absUrl;
 }
 
-SBuf &
-AnyP::Uri::absolute() const
+SBuf
+AnyP::Uri::absolute(bool prohibitUserInfo) const
 {
-    if (absolute_.isEmpty()) {
-        const bool allowUserInfo = getScheme() == AnyP::PROTO_FTP ||
-                                   getScheme() == AnyP::PROTO_UNKNOWN;
-        absolute_ = createAbsolute(allowUserInfo);
-    }
+	if (prohibitUserInfo && !userInfo().isEmpty())
+		return createAbsolute(false);
+
+    if (absolute_.isEmpty())
+        absolute_ = createAbsolute(getScheme() == AnyP::PROTO_FTP || getScheme() == AnyP::PROTO_UNKNOWN);
+
     return absolute_;
 }
 

@@ -19,7 +19,7 @@ Acl::UrlCheck::match(ACLChecklist * const ch)
 {
     const auto checklist = Filled(ch);
 
-    const auto uri = checklist->request->url.createAbsolute(false);
+    const auto uri = checklist->request->url.absolute(true);
     // TODO: Consider refactoring so that effectiveRequestUri() returns decoded URI.
     return data->match(AnyP::Uri::DecodeOrDupe(uri).c_str());
 }
