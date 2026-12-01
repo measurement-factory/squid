@@ -754,10 +754,10 @@ AnyP::Uri::createAbsolute(bool allowUserInfo) const
 }
 
 SBuf &
-AnyP::Uri::absolute(bool prohibitUserInfo) const
+AnyP::Uri::absolute(const UserInfoAllowed userInfoAllowed) const
 {
     if (!userInfo_.isEmpty()) {
-        if (prohibitUserInfo || (getScheme() != AnyP::PROTO_FTP && getScheme() != AnyP::PROTO_UNKNOWN)) {
+        if (userInfoAllowed == UserInfoAllowed::off || (getScheme() != AnyP::PROTO_FTP && getScheme() != AnyP::PROTO_UNKNOWN)) {
             if (absoluteWithoutUserInfo_.isEmpty())
                 absoluteWithoutUserInfo_ = createAbsolute(false);
             return absoluteWithoutUserInfo_;

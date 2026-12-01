@@ -11,6 +11,7 @@
 
 #include "anyp/forward.h"
 #include "anyp/UriScheme.h"
+#include "base/OnOff.h"
 #include "ip/Address.h"
 #include "rfc2181.h"
 #include "sbuf/SBuf.h"
@@ -21,6 +22,8 @@ class HttpRequestMethod;
 
 namespace AnyP
 {
+
+using UserInfoAllowed = OnOff;
 
 /**
  * Represents a Uniform Resource Identifier.
@@ -145,7 +148,7 @@ public:
      * userinfo@ field from RFC 3986 defined authority segments
      * when the protocol scheme is http: or https:.
      */
-    SBuf &absolute(bool prohibitUserInfo = false) const;
+    SBuf &absolute(UserInfoAllowed userInfoAllowed = UserInfoAllowed::on) const;
 
     /// RFC 3986 section 4.2 relative reference called 'absolute-path'.
     SBuf &absolutePath() const;
