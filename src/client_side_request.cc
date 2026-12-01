@@ -814,7 +814,7 @@ ClientRequestContext::clientAccessCheckDone(const Acl::Answer &answer)
 
 #if USE_ADAPTATION
 void
-ClientHttpRequest::noteAdaptationAclCheckDone(Adaptation::AccessCheckOutcome outcome)
+ClientHttpRequest::noteAdaptationAclCheckDone(Adaptation::ServiceGroupPointer g)
 {
     debugs(93,3, this << " adaptationAclCheckDone called");
 
@@ -834,13 +834,13 @@ ClientHttpRequest::noteAdaptationAclCheckDone(Adaptation::AccessCheckOutcome out
     }
 #endif
 
-    if (!outcome.group) {
+    if (!g) {
         debugs(85,3, "no adaptation needed");
         doCallouts();
         return;
     }
 
-    startAdaptation(outcome.group);
+    startAdaptation(g);
 }
 
 #endif

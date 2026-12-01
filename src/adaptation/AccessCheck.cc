@@ -31,11 +31,15 @@ Adaptation::AccessCheck::Start(Method method, VectPoint vp,
                                HttpRequest *req, HttpReply *rep,
                                const AccessLogEntryPointer &al, Adaptation::Initiator *initiator)
 {
+    return Start(ServiceFilter(method, vp, req, rep, al), initiator);
+}
 
+bool
+Adaptation::AccessCheck::Start(const ServiceFilter &filter, Adaptation::Initiator * const initiator)
+{
     if (Config::Enabled) {
         // the new check will call the callback and delete self, eventually
-        AsyncJob::Start(new AccessCheck( // we do not store so not a CbcPointer
-                            ServiceFilter(method, vp, req, rep, al), initiator));
+        AsyncJob::Start(new AccessCheck(filter, initiator));
         return true;
     }
 
@@ -194,9 +198,8 @@ void
 Adaptation::AccessCheck::callBack(const ServiceGroupPointer &g)
 {
     debugs(93,3, g);
-    const auto outcome = AccessCheckOutcome{g, filter.method};
     CallJobHere1(93, 5, theInitiator, Adaptation::Initiator,
-                 noteAdaptationAclCheckDone, outcome);
+                 noteAdaptationAclCheckDone, g);
     mustStop("done"); // called back or will never be able to call back
 }
 

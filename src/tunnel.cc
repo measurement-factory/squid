@@ -68,6 +68,50 @@
 #include <climits>
 #include <cerrno>
 
+#if USE_ADAPTATION
+/// Manages an asynchronous adaptation_access check for adapting bytes read from
+/// a TunnelStateData::Connection object
+class TunnelAdaptationAccessCheck: public Adaptation::Initiator
+{
+    CBDATA_CHILD(TunnelAdaptationAccessCheck);
+
+public:
+    /// The combined result of noteAdaptationAclCheckDone(g) callback and, if
+    /// `g` was not nil, noteAdaptationAnswer(a) answer `a`.
+    using Answer = std::optional<Adaptation::Answer>;
+
+    /// This temporary alias marks Answer-dependent code that needs to be fixed
+    /// to actually honor the answer value.
+    using MyAnswerXXX = Answer;
+
+    TunnelAdaptationAccessCheck(const Adaptation::ServiceFilter &, const AsyncCallback<Answer> &);
+
+private:
+    /// Inform our initiator about the chosen adaptation path.
+    void sendAnswer();
+
+    /* AsyncJob API */
+    void start() override;
+    bool doneAll() const override;
+    void swanSong() override;
+
+    /* Adaptation::Initiator API */
+    void noteAdaptationAclCheckDone(Adaptation::ServiceGroupPointer) override;
+    void noteAdaptationAnswer(const Adaptation::Answer &) override;
+
+private:
+    Adaptation::ServiceFilter filter_; ///< adaptation service search parameters
+    AsyncCallback<Answer> callback_; ///< answer destination
+};
+
+namespace Adaptation {
+// TunnelAdaptationAccessCheck::Answer is declared in the global namespace, but
+// it is just an alias for std::optional instantiation that lives in `Adaptation`.
+static std::ostream &operator <<(std::ostream &, const TunnelAdaptationAccessCheck::Answer &);
+} // namespace Adaptation
+
+#endif /* USE_ADAPTATION */
+
 /**
  * TunnelStateData is the state engine performing the tasks for
  * setup of a TCP tunnel from an existing open client FD to a server
@@ -82,9 +126,6 @@
  * TODO 2: then convert this into a AsyncJob, possibly a child of 'Server'
  */
 class TunnelStateData: public PeerSelectionInitiator
-#if USE_ADAPTATION
-    , public Adaptation::Initiator
-#endif
 {
     CBDATA_CHILD(TunnelStateData);
 
@@ -205,10 +246,10 @@ public:
 #endif
 
 #if USE_ADAPTATION
-        /// whether we are waiting for the adaptation_access check covering
-        /// bytes read from this connection to complete (i.e. the REQMOD check
-        /// for the client connection and the RESPMOD check for the server one)
-        bool adaptationAccessCheckPending = false;
+        /// waits for the adaptation_access check for the bytes read from this
+        /// connection (i.e. the REQMOD check for the client-to-Squid Connection
+        /// and the RESPMOD check for the Squid-to-server one)
+        JobWait<TunnelAdaptationAccessCheck> adaptationAccessWait;
 #endif
 
     private:
@@ -275,11 +316,6 @@ public:
 
     void saveError(ErrorState *finalError);
     void sendError(ErrorState *finalError, const char *reason);
-#if USE_ADAPTATION
-
-    // AsyncJob API
-    void callException(const std::exception &) override;
-#endif /* USE_ADAPTATION */
 
 private:
     void usePinned();
@@ -322,18 +358,11 @@ private:
     std::optional<SBuf> proxyProtocolHeader;
 
 #if USE_ADAPTATION
+    /// AdaptationAccessCheck answer recipient for client-to-Squid Connection
+    void noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyAnswerXXX &);
 
-    // Adaptation::Initiator API
-    void noteAdaptationAnswer(const Adaptation::Answer &) override;
-    void noteAdaptationAclCheckDone(Adaptation::AccessCheckOutcome) override;
-    // AsyncJob API
-    bool doneAll() const override {
-        // Always false because TunnelStateData is not a proper AsyncJob yet:
-        // It is never AsyncJob::Start()ed and destroys itself via deleteThis().
-        // Becoming done() during an Initiator callback would make AsyncJob::callEnd()
-        // fail its assert(started_) check.
-        return false;
-    }
+    /// AdaptationAccessCheck answer recipient for Squid-to-server Connection
+    void noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyAnswerXXX &);
 
 #endif /* USE_ADAPTATION */
 
@@ -406,6 +435,75 @@ operator <<(std::ostream &os, const TunnelStateData::Connection &c)
     os << '}';
     return os;
 }
+
+/* TunnelAdaptationAccessCheck */
+
+CBDATA_CLASS_INIT(TunnelAdaptationAccessCheck);
+
+TunnelAdaptationAccessCheck::TunnelAdaptationAccessCheck(const Adaptation::ServiceFilter &filter, const AsyncCallback<Answer> &callback):
+    AsyncJob("TunnelAdaptationAccessCheck"),
+    filter_(filter), // TODO: Find a better name
+    callback_(callback)
+{
+}
+
+void
+TunnelAdaptationAccessCheck::start()
+{
+    AsyncJob::start();
+    if (!Adaptation::AccessCheck::Start(filter_, this))
+        sendAnswer();
+}
+
+bool
+TunnelAdaptationAccessCheck::doneAll() const
+{
+    return !callback_;
+}
+
+void
+TunnelAdaptationAccessCheck::swanSong()
+{
+    sendAnswer(); // may have been informed already
+}
+
+void
+TunnelAdaptationAccessCheck::noteAdaptationAnswer(const Adaptation::Answer &)
+{
+    Assure(!"XXX: implement me");
+}
+
+void
+TunnelAdaptationAccessCheck::noteAdaptationAclCheckDone(Adaptation::ServiceGroupPointer group)
+{
+    // XXX: Do not ignore the method parameter! Instead, finish computing (if
+    // `group` is not nil) and relay our Answer to TunnelStateData.
+    //
+    // Essentially the same XXX applies to all sendAnswer(void) callers.
+    (void)group;
+
+    sendAnswer();
+}
+
+void
+TunnelAdaptationAccessCheck::sendAnswer()
+{
+    if (callback_)
+        ScheduleCallHere(callback_.release());
+    // otherwise we have informed the tunnel already
+}
+
+std::ostream &
+Adaptation::operator <<(std::ostream &os, const TunnelAdaptationAccessCheck::Answer &a)
+{
+    if (a)
+        os << *a;
+    else
+        os << "no-adaptation";
+    return os;
+}
+
+/* TunnelStateData */
 
 /// TunnelStateData::serverClosed() wrapper
 static void
@@ -507,9 +605,6 @@ guaranteedRequest(const ClientHttpRequest * const cr)
 }
 
 TunnelStateData::TunnelStateData(ClientHttpRequest *clientRequest) :
-#if USE_ADAPTATION
-    AsyncJob("TunnelStateData"),
-#endif
     client("client"),
     server("server"),
     startTime(squid_curtime),
@@ -1104,7 +1199,10 @@ void
 TunnelStateData::copyClientBytes()
 {
 #if USE_ADAPTATION
-    if (client.adaptationAccessCheckPending) {
+    if (client.adaptationAccessWait) {
+        // XXX: We should only pause _writing_, which, in this context, happens
+        // _inside_ the copy() call below Everything else, including moving
+        // prefetched data and reading new bytes, should continue to happen.
         debugs(26, 5, "waiting for REQMOD adaptation_access check");
         return;
     }
@@ -1125,7 +1223,10 @@ void
 TunnelStateData::copyServerBytes()
 {
 #if USE_ADAPTATION
-    if (server.adaptationAccessCheckPending) {
+    if (server.adaptationAccessWait) {
+        // XXX: We should only pause _writing_, which, in this context, happens
+        // _inside_ the copy() call below Everything else, including moving
+        // prefetched data and reading new bytes, should continue to happen.
         debugs(26, 5, "waiting for RESPMOD adaptation_access check");
         return;
     }
@@ -1201,7 +1302,6 @@ TunnelStateData::startAdaptationAccessCheck()
     // the other direction resets the timeouts of both connections (see
     // keepGoingAfterRead()). The tunnel stays open until the other direction
     // ends (e.g., EOF) or stays idle for read_timeout.
-    Assure(!client.adaptationAccessCheckPending);
 
     // XXX: Decide whether this fake transaction should share master transaction
     // with the "parent" CONNECT transaction:
@@ -1238,53 +1338,43 @@ TunnelStateData::startAdaptationAccessCheck()
     fakeAle->url = fakePutRequest->effectiveRequestUri();
     fakeAle->reply = fakeOkReply;
 
-    client.adaptationAccessCheckPending = Adaptation::AccessCheck::Start(
-        Adaptation::methodReqmod, Adaptation::pointPreCache, fakePutRequest.getRaw(), nullptr, fakeAle, this);
-    debugs(26, 3, "client.adaptationAccessCheckPending=" << client.adaptationAccessCheckPending);
+    const Adaptation::ServiceFilter reqmodSearch(Adaptation::methodReqmod, Adaptation::pointPreCache, fakePutRequest.getRaw(), nullptr, fakeAle);
+    const auto reqmodCallback = asyncCallback(26, 3, TunnelStateData::noteReqmodAdaptationCheckDone, this);
+    const auto reqmodJob = new TunnelAdaptationAccessCheck(reqmodSearch, reqmodCallback);
+    client.adaptationAccessWait.start(reqmodJob, reqmodCallback);
 
-    Assure(!server.adaptationAccessCheckPending);
-
-    server.adaptationAccessCheckPending = Adaptation::AccessCheck::Start(
-        Adaptation::methodRespmod, Adaptation::pointPreCache, fakePutRequest.getRaw(), fakeOkReply.getRaw(), fakeAle, this);
-    debugs(26, 3, "server.adaptationAccessCheckPending=" << server.adaptationAccessCheckPending);
+    const Adaptation::ServiceFilter respmodSearch(Adaptation::methodRespmod, Adaptation::pointPreCache, fakePutRequest.getRaw(), fakeOkReply.getRaw(), fakeAle);
+    const auto respmodCallback = asyncCallback(26, 3, TunnelStateData::noteRespmodAdaptationCheckDone, this);
+    const auto respmodJob = new TunnelAdaptationAccessCheck(respmodSearch, respmodCallback);
+    server.adaptationAccessWait.start(respmodJob, respmodCallback);
 }
 
 void
-TunnelStateData::noteAdaptationAnswer(const Adaptation::Answer &)
+TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyAnswerXXX &)
 {
-    Assure(false);
+    client.adaptationAccessWait.finish();
+
+    // XXX: Comm::IsConnOpen(client.conn) may actually be false here. If it is,
+    // we do not want copyClientBytes() to read, but may still have prefetched
+    // bytes that we want to write to the server.
+    Assure(Comm::IsConnOpen(client.conn));
+
+    copyClientBytes();
 }
 
 void
-TunnelStateData::noteAdaptationAclCheckDone(Adaptation::AccessCheckOutcome outcome)
+TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyAnswerXXX &)
 {
-    debugs(26, 3, outcome << "; pending REQMOD: " << client.adaptationAccessCheckPending
-        << ", RESPMOD: " << server.adaptationAccessCheckPending);
-    Assure(outcome.method == Adaptation::methodReqmod || outcome.method == Adaptation::methodRespmod);
+    server.adaptationAccessWait.finish();
 
-    auto &c = outcome.method == Adaptation::methodReqmod ? client : server;
-    Assure(c.adaptationAccessCheckPending);
-    c.adaptationAccessCheckPending = false;
+    // XXX: Comm::IsConnOpen(server.conn) may actually be false here. If it is,
+    // we do not want copyServerBytes() to read, but may still have prefetched
+    // bytes that we want to write to the client.
+    Assure(Comm::IsConnOpen(server.conn));
 
-    if (!Comm::IsConnOpen(client.conn) || !Comm::IsConnOpen(server.conn)) {
-        debugs(26, 3, "not resuming after adaptation_access check: a tunnel connection is closed");
-        return;
-    }
-
-    if (outcome.method == Adaptation::methodReqmod)
-        copyClientBytes();
-    else
-        copyServerBytes();
+    copyServerBytes();
 }
 
-void
-TunnelStateData::callException(const std::exception &e)
-{
-    debugs(26, 3, "closing after exception: " << e.what());
-    // Unlike the default AsyncJob implementation, does not
-    // call mustStop() because we must never become done()
-    closeConnections();
-}
 #endif /* USE_ADAPTATION */
 
 /**

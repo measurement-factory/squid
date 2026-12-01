@@ -38,6 +38,9 @@ public:
     static bool Start(Method method, VectPoint vp, HttpRequest *req,
                       HttpReply *, const AccessLogEntryPointer &, Adaptation::Initiator *);
 
+    /// same as Start() but for callers that already have a ServiceFilter object
+    static bool Start(const ServiceFilter &, Adaptation::Initiator *);
+
 protected:
     // use Start to start adaptation checks
     AccessCheck(const ServiceFilter &aFilter, Adaptation::Initiator *);

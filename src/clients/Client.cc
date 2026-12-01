@@ -956,7 +956,7 @@ Client::handleAdaptationBlocked(const Adaptation::Answer &answer)
 }
 
 void
-Client::noteAdaptationAclCheckDone(Adaptation::AccessCheckOutcome outcome)
+Client::noteAdaptationAclCheckDone(Adaptation::ServiceGroupPointer group)
 {
     adaptationAccessCheckPending = false;
 
@@ -971,14 +971,14 @@ Client::noteAdaptationAclCheckDone(Adaptation::AccessCheckOutcome outcome)
     }
     // TODO: Should we check receivedBodyTooLarge as well?
 
-    if (!outcome.group) {
+    if (!group) {
         debugs(11,3, "no adapation needed");
         setFinalReply(virginReply());
         processReplyBody();
         return;
     }
 
-    startAdaptation(outcome.group, originalRequest().getRaw());
+    startAdaptation(group, originalRequest().getRaw());
     processReplyBody();
 }
 #endif

@@ -13,16 +13,8 @@
 #include "adaptation/Initiator.h"
 #include "base/AsyncJobCalls.h"
 
-#include <ostream>
-
-std::ostream &
-Adaptation::operator <<(std::ostream &os, const AccessCheckOutcome &outcome)
-{
-    return os << methodStr(outcome.method) << ' ' << outcome.group;
-}
-
 void
-Adaptation::Initiator::noteAdaptationAclCheckDone(Adaptation::AccessCheckOutcome)
+Adaptation::Initiator::noteAdaptationAclCheckDone(Adaptation::ServiceGroupPointer)
 {
     Must(false);
 }
