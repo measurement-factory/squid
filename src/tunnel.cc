@@ -61,8 +61,8 @@
 #include "adaptation/AccessCheck.h"
 #include "adaptation/Answer.h"
 #include "adaptation/Config.h"
-#include "adaptation/ServiceGroups.h"
 #include "adaptation/Iterator.h"
+#include "adaptation/ServiceGroups.h"
 #endif
 
 #include <climits>
