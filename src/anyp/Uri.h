@@ -145,7 +145,7 @@ public:
      * userinfo@ field from RFC 3986 defined authority segments
      * when the protocol scheme is http: or https:.
      */
-    SBuf absolute(bool prohibitUserInfo = false) const;
+    SBuf &absolute(bool prohibitUserInfo = false) const;
 
     /// RFC 3986 section 4.2 relative reference called 'absolute-path'.
     SBuf &absolutePath() const;
@@ -186,6 +186,9 @@ private:
     AnyP::UriScheme scheme_;
 
     SBuf userInfo_; // aka 'URL-login'
+    // Caches absolute() result. It is non-empty only if userInfo_
+    // is present and forbidden
+    mutable SBuf absoluteWithoutUserInfo_;
 
     // XXX: uses char[] instead of SBUf to reduce performance regressions
     //      from c_str() since most code using this is not yet using SBuf

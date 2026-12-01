@@ -753,14 +753,19 @@ AnyP::Uri::createAbsolute(bool allowUserInfo) const
     return absUrl;
 }
 
-SBuf
+SBuf &
 AnyP::Uri::absolute(bool prohibitUserInfo) const
 {
-	if (prohibitUserInfo && !userInfo().isEmpty())
-		return createAbsolute(false);
+    if (!userInfo_.isEmpty()) {
+        if (prohibitUserInfo || (getScheme() != AnyP::PROTO_FTP && getScheme() != AnyP::PROTO_UNKNOWN)) {
+            if (absoluteWithoutUserInfo_.isEmpty())
+                absoluteWithoutUserInfo_ = createAbsolute(false);
+            return absoluteWithoutUserInfo_;
+        }
+    }
 
     if (absolute_.isEmpty())
-        absolute_ = createAbsolute(getScheme() == AnyP::PROTO_FTP || getScheme() == AnyP::PROTO_UNKNOWN);
+        absolute_ = createAbsolute(true);
 
     return absolute_;
 }
