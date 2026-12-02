@@ -13,6 +13,8 @@
 #include "base/TextException.h"
 #include "compat/cppunit.h"
 #include "debug/Stream.h"
+#include "http/MethodType.h"
+#include "http/RequestMethod.h"
 #include "sbuf/Stream.h"
 #include "unitTestMain.h"
 
@@ -29,12 +31,15 @@ class TestUri : public CPPUNIT_NS::TestFixture
     CPPUNIT_TEST(testConstructScheme);
     CPPUNIT_TEST(testDefaultConstructor);
     CPPUNIT_TEST(testEncoding);
+    CPPUNIT_TEST(testUserInfo);
     CPPUNIT_TEST_SUITE_END();
 
 protected:
     void testConstructScheme();
     void testDefaultConstructor();
     void testEncoding();
+    void testUserInfo();
+    void testUserInfoWithScheme(const SBuf &scheme);
 };
 CPPUNIT_TEST_SUITE_REGISTRATION(TestUri);
 
@@ -67,6 +72,35 @@ TestUri::testConstructScheme()
     AnyP::UriScheme ftp_scheme(AnyP::PROTO_FTP);
     AnyP::Uri ftp_url(AnyP::PROTO_FTP);
     CPPUNIT_ASSERT_EQUAL(ftp_scheme, ftp_url.getScheme());
+}
+
+// tests decoding of URLs with percent-encoded userinfo
+void
+TestUri::testUserInfo()
+{
+    TestUri::testUserInfoWithScheme(SBuf("ftp://"));
+    TestUri::testUserInfoWithScheme(SBuf("custom://"));
+    // other schemes do not allow using userinfo in Uri::absolute()
+}
+
+void
+TestUri::testUserInfoWithScheme(const SBuf &scheme)
+{
+    SBuf urlValid(scheme);
+    urlValid.append(SBuf("localhost:8080/path"));
+    SBuf urlInvalid(scheme);
+    urlInvalid.append(SBuf("admin/:secret@localhost:8080/path"));
+
+    SBuf url(scheme);
+    url.append(SBuf("admin%2f:secret@localhost:8080/path"));
+
+    AnyP::Uri uri;
+    CPPUNIT_ASSERT(uri.parse(Http::METHOD_GET, url));
+    const auto urlAbsoluteValid = AnyP::Uri::DecodeOrDupe(uri.absolute(AnyP::UserInfoAllowed::off)); // prohibit userinfo explicitly
+    const auto urlAbsoluteInvalid = AnyP::Uri::DecodeOrDupe(uri.absolute()); // UserInfoAllowed::on by default
+
+    CPPUNIT_ASSERT_EQUAL(urlAbsoluteValid, urlValid);
+    CPPUNIT_ASSERT_EQUAL(urlAbsoluteInvalid, urlInvalid);
 }
 
 /*
