@@ -69,9 +69,11 @@
 #include <cerrno>
 
 #if USE_ADAPTATION
+
+// TODO: Rename because we are doing more than checking access now.
 /// Manages an asynchronous adaptation_access check for adapting bytes read from
 /// a TunnelStateData::Connection object
-class TunnelAdaptationAccessCheck: public Adaptation::Initiator
+class TunnelAdaptationAccessCheck: public Adaptation::Initiator, public BodyConsumer
 {
     CBDATA_CHILD(TunnelAdaptationAccessCheck);
 
@@ -93,8 +95,16 @@ private:
     /// \retval true indicates that the job is stopping; the callback should just exit
     bool abortOnBadInitiator();
 
+    /// start relaying adapted message body bytes to our initiator
+    /// \ca sendBytes()
+    void startSendingBytes(const Http::MessagePointer &);
+
     /// Inform our initiator about the chosen adaptation path.
     void sendAnswer(const Answer &);
+
+    /// forward adapted tunneled bytes to the initiator
+    /// \prec startSendingBytes() has been called (XXX: sendEof() does not require [completed] startSendingBytes())
+    void sendBytes(const SBuf &);
 
     /* AsyncJob API */
     void start() override;
@@ -105,12 +115,20 @@ private:
     void noteAdaptationAclCheckDone(Adaptation::ServiceGroupPointer) override;
     void noteAdaptationAnswer(const Adaptation::Answer &) override;
 
+    /* BodyConsumer API */
+    void noteMoreBodyDataAvailable(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+    void noteBodyProductionEnded(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+    void noteBodyProducerAborted(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+
 private:
     Adaptation::ServiceFilter filter_; ///< adaptation service search parameters
     AsyncCallback<Answer> callback_; ///< answer destination
 
-    /// primary adaptation decision maker and adaptation task handler
-    CbcPointer<Adaptation::Initiate> adaptationSource_;
+    /// primary adaptation decision maker that sends Adaptation::Answer to us
+    CbcPointer<Adaptation::Initiate> adaptationAnswerSource_;
+
+    /// the source of adapted tunneled bytes
+    BodyPipe::Pointer adaptedBodySource_;
 };
 
 namespace Adaptation {
@@ -470,7 +488,7 @@ TunnelAdaptationAccessCheck::start()
 bool
 TunnelAdaptationAccessCheck::doneAll() const
 {
-    return !callback_;
+    return !callback_ && !adaptationAnswerSource_ && !adaptedBodySource_;
 }
 
 void
@@ -542,8 +560,8 @@ TunnelAdaptationAccessCheck::noteAdaptationAclCheckDone(Adaptation::ServiceGroup
     Assure(filter_.request);
     const auto virginHeader = filter_.reply ? filter_.reply : static_cast<Http::Message*>(filter_.request);
     const auto virginCause = filter_.reply ? filter_.request : nullptr;
-    adaptationSource_ = initiateAdaptation(new Adaptation::Iterator(virginHeader, virginCause, filter_.al, group));
-    Assure(initiated(adaptationSource_));
+    adaptationAnswerSource_ = initiateAdaptation(new Adaptation::Iterator(virginHeader, virginCause, filter_.al, group));
+    Assure(initiated(adaptationAnswerSource_));
 }
 
 void
@@ -554,6 +572,44 @@ TunnelAdaptationAccessCheck::sendAnswer(const Answer &answer)
 
     callback_.answer() = answer;
     ScheduleCallHere(callback_.release());
+}
+
+void
+TunnelAdaptationAccessCheck::startSendingBytes(const Http::MessagePointer &adapted)
+{
+    Assure(!adaptedBodySource_);
+    if (adapted->body_pipe) {
+        // subscribe to receive adapted body
+        adaptedBodySource_ = adapted->body_pipe;
+        const auto weAreTheFirstConsumer = adaptedBodySource_->setConsumerIfNotLate(this);
+        Assure(weAreTheFirstConsumer);
+    } else {
+        // treat Adaptation::Answer::akForward without a body as a no-error EOF
+        sendBytes(SBuf()); // TODO: Replace with sendEof(reason)
+        // XXX: The following assertion holds only if sendBytes() is synchronous
+        // AND the destination can always consume everything we have buffered so
+        // far. Both conditions are actually false!
+        Assure(doneAll());
+    }
+}
+
+void
+TunnelAdaptationAccessCheck::sendBytes(const SBuf &adapted)
+{
+    Assure(!"implement me");
+#if XXX_IMPLEMENT_ME
+    // TODO: Add ReadyBytes class that encapsulates { data, EOF, error }
+    readyBytes().append(adapted);
+    // The `method` parameter tells the kicked destination which
+    // TunnelAdaptationAccessCheck readyBytes() buffer to read the bytes from.
+    // After our buffer gets full, the destination will need to inform us when
+    // it consumed (i.e. written to the network) some bytes, freeing space, so
+    // that we can resume consuming from the BodyPipe. That will require similar
+    // but different/new API in addition to BodyPipe::Producer. Thus, we will
+    // have to combine BodyPipe::Producer, BodyPipe::Consumer, and that new API.
+    // That is a lot of similar-but-different API callbacks for one class (XXX)!
+    kickDestination(filter_.method);
+#endif
 }
 
 std::ostream &
