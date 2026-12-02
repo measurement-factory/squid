@@ -87,8 +87,14 @@ public:
     TunnelAdaptationAccessCheck(const Adaptation::ServiceFilter &, const AsyncCallback<Answer> &);
 
 private:
+    /// Stop if our initiator is gone or is no longer interested in our results.
+    /// Asynchronous callback methods use this check to terminate this job when
+    /// it is no longer needed.
+    /// \retval true indicates that the job is stopping; the callback should just exit
+    bool abortOnBadInitiator();
+
     /// Inform our initiator about the chosen adaptation path.
-    void sendAnswer();
+    void sendAnswer(const Answer &);
 
     /* AsyncJob API */
     void start() override;
@@ -102,6 +108,9 @@ private:
 private:
     Adaptation::ServiceFilter filter_; ///< adaptation service search parameters
     AsyncCallback<Answer> callback_; ///< answer destination
+
+    /// primary adaptation decision maker and adaptation task handler
+    CbcPointer<Adaptation::Initiate> adaptationSource_;
 };
 
 namespace Adaptation {
@@ -451,8 +460,11 @@ void
 TunnelAdaptationAccessCheck::start()
 {
     AsyncJob::start();
+    if (abortOnBadInitiator())
+        return;
+
     if (!Adaptation::AccessCheck::Start(filter_, this))
-        sendAnswer();
+        sendAnswer(std::nullopt);
 }
 
 bool
@@ -464,33 +476,84 @@ TunnelAdaptationAccessCheck::doneAll() const
 void
 TunnelAdaptationAccessCheck::swanSong()
 {
-    sendAnswer(); // may have been informed already
+    // The call below works in all three possible swanSong() states:
+    // * We have sent an answer before: sendAnswer() does nothing.
+    // * Initiator gone/disinterested: sendAnswer() clears the callback.
+    // * Other: sendAnswer() imports initiator about our failure to compute an answer.
+    sendAnswer(Adaptation::Answer::Error(true));
 }
 
 void
-TunnelAdaptationAccessCheck::noteAdaptationAnswer(const Adaptation::Answer &)
+TunnelAdaptationAccessCheck::noteAdaptationAnswer(const Adaptation::Answer &answer)
 {
-    Assure(!"XXX: implement me");
+    clearAdaptation(adaptationAnswerSource_); // we do not expect more answers
+
+    if (abortOnBadInitiator()) {
+        // See Client::handleAdaptedHeader() code for the reason this is needed.
+        // XXX: We should not (have to remember to) do this in callbacks,
+        // especially since an asynchronous call may not be fired at all. The
+        // call object owns the resource and should handle this cleanup instead!
+        if (answer.kind == Adaptation::Answer::akForward) {
+            if (answer.message->body_pipe)
+                answer.message->body_pipe->expectNoConsumption();
+        }
+        return;
+    }
+
+    switch (answer.kind) {
+    case Adaptation::Answer::akForward:
+        startSendingBytes(answer.message);
+        break;
+
+    case Adaptation::Answer::akBlock:
+        sendAnswer(answer);
+        break;
+
+    case Adaptation::Answer::akError:
+        sendAnswer(answer);
+        break;
+    }
+}
+
+bool
+TunnelAdaptationAccessCheck::abortOnBadInitiator()
+{
+    Assure(callback_);
+    if (!callback_->canceled())
+        return false;
+
+    mustStop("initiator is gone or lost interest");
+    (void)callback_.release(); // TODO: Add AsyncCallback::reset().
+    Assure(doneAll());
+    return true;
 }
 
 void
 TunnelAdaptationAccessCheck::noteAdaptationAclCheckDone(Adaptation::ServiceGroupPointer group)
 {
-    // XXX: Do not ignore the method parameter! Instead, finish computing (if
-    // `group` is not nil) and relay our Answer to TunnelStateData.
-    //
-    // Essentially the same XXX applies to all sendAnswer(void) callers.
-    (void)group;
+    if (abortOnBadInitiator())
+        return;
 
-    sendAnswer();
+    if (!group)
+        return sendAnswer(std::nullopt);
+
+    // XXX: setup body pipe if needed; see Client::startAdaptation()
+
+    Assure(filter_.request);
+    const auto virginHeader = filter_.reply ? filter_.reply : static_cast<Http::Message*>(filter_.request);
+    const auto virginCause = filter_.reply ? filter_.request : nullptr;
+    adaptationSource_ = initiateAdaptation(new Adaptation::Iterator(virginHeader, virginCause, filter_.al, group));
+    Assure(initiated(adaptationSource_));
 }
 
 void
-TunnelAdaptationAccessCheck::sendAnswer()
+TunnelAdaptationAccessCheck::sendAnswer(const Answer &answer)
 {
-    if (callback_)
-        ScheduleCallHere(callback_.release());
-    // otherwise we have informed the tunnel already
+    if (!callback_)
+        return; // we have informed the tunnel already
+
+    callback_.answer() = answer;
+    ScheduleCallHere(callback_.release());
 }
 
 std::ostream &
