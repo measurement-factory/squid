@@ -191,7 +191,7 @@ private:
     SBuf userInfo_; // aka 'URL-login'
     // Caches absolute() result. It is non-empty only if userInfo_
     // is present and forbidden
-    mutable SBuf absoluteWithoutUserInfo_;
+    mutable SBuf absoluteUriWithoutUserInfo_;
 
     // XXX: uses char[] instead of SBUf to reduce performance regressions
     //      from c_str() since most code using this is not yet using SBuf
@@ -207,7 +207,7 @@ private:
     // pre-assembled URI forms
     mutable SBuf authorityHttp_;     ///< RFC 7230 section 5.3.3 authority, maybe without default-port
     mutable SBuf authorityWithPort_; ///< RFC 7230 section 5.3.3 authority with explicit port
-    mutable SBuf absolute_;          ///< RFC 7230 section 5.3.2 absolute-URI
+    mutable SBuf absoluteUri_;       ///< RFC 7230 section 5.3.2 absolute-URI
     mutable SBuf absolutePath_; ///< RFC 3986 section 4.2 absolute-path
 };
 

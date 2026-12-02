@@ -697,7 +697,8 @@ AnyP::Uri::parsePort(Parser::Tokenizer &tok) const
 void
 AnyP::Uri::touch()
 {
-    absolute_.clear();
+    absoluteUri_.clear();
+    absoluteUriWithoutUserInfo_.clear();
     authorityHttp_.clear();
     authorityWithPort_.clear();
     absolutePath_.clear();
@@ -758,16 +759,16 @@ AnyP::Uri::absolute(const UserInfoAllowed userInfoAllowed) const
 {
     if (!userInfo_.isEmpty()) {
         if (userInfoAllowed == UserInfoAllowed::off || (getScheme() != AnyP::PROTO_FTP && getScheme() != AnyP::PROTO_UNKNOWN)) {
-            if (absoluteWithoutUserInfo_.isEmpty())
-                absoluteWithoutUserInfo_ = createAbsolute(false);
-            return absoluteWithoutUserInfo_;
+            if (absoluteUriWithoutUserInfo_.isEmpty())
+                absoluteUriWithoutUserInfo_ = createAbsolute(false);
+            return absoluteUriWithoutUserInfo_;
         }
     }
 
-    if (absolute_.isEmpty())
-        absolute_ = createAbsolute(true);
+    if (absoluteUri_.isEmpty())
+        absoluteUri_ = createAbsolute(true);
 
-    return absolute_;
+    return absoluteUri_;
 }
 
 SBuf &
