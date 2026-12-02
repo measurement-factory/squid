@@ -486,7 +486,7 @@ TunnelAdaptationAccessCheck::swanSong()
 void
 TunnelAdaptationAccessCheck::noteAdaptationAnswer(const Adaptation::Answer &answer)
 {
-    clearAdaptation(adaptationAnswerSource_); // we do not expect more answers
+    clearAdaptation(adaptationSource_); // we do not expect more answers
 
     if (abortOnBadInitiator()) {
         // See Client::handleAdaptedHeader() code for the reason this is needed.
@@ -500,19 +500,7 @@ TunnelAdaptationAccessCheck::noteAdaptationAnswer(const Adaptation::Answer &answ
         return;
     }
 
-    switch (answer.kind) {
-    case Adaptation::Answer::akForward:
-        startSendingBytes(answer.message);
-        break;
-
-    case Adaptation::Answer::akBlock:
-        sendAnswer(answer);
-        break;
-
-    case Adaptation::Answer::akError:
-        sendAnswer(answer);
-        break;
-    }
+    sendAnswer(answer);
 }
 
 bool
