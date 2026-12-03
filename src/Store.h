@@ -344,8 +344,8 @@ private:
     void doAbandon(const char *context);
     bool checkTooBig() const;
     void forcePublicKey(const cache_key *newkey);
-    StoreEntry *adjustVary();
-    KeyScope publicKeyScope() const;
+    StoreEntry *adjustVary(KeyScope);
+    KeyScopeStatus publicKeyScope() const;
 
     /// flags [truncated or too big] entry with ENTRY_BAD_LENGTH and releases it
     void lengthWentBad(const char *reason);
