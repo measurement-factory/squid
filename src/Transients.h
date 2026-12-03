@@ -47,9 +47,6 @@ public:
     /// StoreEntry (ioReading) or a being-formed miss StoreEntry (ioWriting)
     void monitorIo(StoreEntry*, const cache_key*, const Store::IoStatus);
 
-    /// same as monitorIo() but uses the existing xitTable for monitoring
-    void attachToIo(StoreEntry &, MemObject::XitTable &);
-
     /// called when the in-transit entry has been successfully cached
     void completeWriting(const StoreEntry &e);
 

@@ -120,8 +120,6 @@ public:
     /// \copydoc transientsDisconnect(StoreEntry &)
     void transientsDisconnect(MemObject::XitTable &);
 
-    void transientsSwitchTo(StoreEntry &, MemObject::XitTable &);
-
     /// disassociates the entry from the memory cache, preserving cached data
     void memoryDisconnect(StoreEntry &);
 

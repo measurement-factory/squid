@@ -676,15 +676,11 @@ StoreEntry::setPublicKey(const KeyScope scope)
     try {
         EntryGuard newVaryMarker(adjustVary(scope), "setPublicKey+failure");
         const cache_key *pubKey = calcPublicKey(scope);
-        if (!publicKey() || storeKeyHashCmp(pubKey, publicKey()) != 0) {
-            // XXX: temporarily disabled: otherwise Store::Root().transientsSwitchTo())
-            // in adjustVary() does not have an effect. (Initially added at bag0 commit 7e8a925)
-            // Store::Root().evictIfFound(pubKey);
-            Store::CollapsedEntryTransientsState collapsedEntryState(this);
-            Store::Root().addWriting(this, pubKey);
-            collapsedEntryState.release();
-            forcePublicKey(pubKey);
-        } // else already done in adjustVary()
+        Store::Root().evictIfFound(pubKey);
+        Store::CollapsedEntryTransientsState collapsedEntryState(this);
+        Store::Root().addWriting(this, pubKey);
+        collapsedEntryState.release();
+        forcePublicKey(pubKey);
         newVaryMarker.unlockAndReset("setPublicKey+success");
         return true;
     } catch (const std::exception &ex) {
@@ -781,31 +777,17 @@ StoreEntry::adjustVary(const KeyScope scope)
     }
 
     // TODO: storeGetPublic() calls below may create unlocked entries.
-    // We should add/use storeHas() API or lock/unlock those entries.
     if (!mem_obj->vary_headers.isEmpty()) {
+    // We should add/use storeHas() API or lock/unlock those entries.
         auto entry = storeGetPublic(mem_obj->storeId(), mem_obj->method);
-
-        MemObject::XitTable xitTable;
         if (entry == this && scope == ksDefault && hittingRequiresCollapsing()) {
-            // special handling of collapsed entries since they clash with
-            // Vary marker entries
-            const auto pubKeyWithVary = calcPublicKey(scope);
-            Assure(storeKeyHashCmp(key, pubKeyWithVary) != 0);
-            // will reuse the collapsed transients slot in Vary entry
-            xitTable = mem_obj->xitTable;
-            mem_obj->xitTable.close();
-            Store::Root().evictIfFound(pubKeyWithVary);
-            // assign a new Vary-based key to this entry
-            forcePublicKey(pubKeyWithVary);
-            Store::Root().addWriting(this, pubKeyWithVary);
+            setPrivateKey(true, false, EvictCached::off);
             entry = nullptr;
         }
 
         if (!entry) {
         /* Create "vary" base object */
         StoreEntry *pe = storeCreateEntry(mem_obj->storeId(), mem_obj->logUri(), request->flags, request->method);
-        if (xitTable.isOpen())
-            Store::Root().transientsSwitchTo(*pe, xitTable);
         // XXX: storeCreateEntry() already tries to make `pe` public under
         // certain conditions. If those conditions do not apply to Vary markers,
         // then refactor to call storeCreatePureEntry() above.  Otherwise,
