@@ -11,6 +11,7 @@
 
 #include "anyp/forward.h"
 #include "anyp/UriScheme.h"
+#include "base/OnOff.h"
 #include "ip/Address.h"
 #include "rfc2181.h"
 #include "sbuf/SBuf.h"
@@ -21,6 +22,8 @@ class HttpRequestMethod;
 
 namespace AnyP
 {
+
+using UserInfoAllowed = OnOff;
 
 /**
  * Represents a Uniform Resource Identifier.
@@ -145,7 +148,7 @@ public:
      * userinfo@ field from RFC 3986 defined authority segments
      * when the protocol scheme is http: or https:.
      */
-    SBuf &absolute() const;
+    SBuf &absolute(UserInfoAllowed userInfoAllowed = UserInfoAllowed::on) const;
 
     /// RFC 3986 section 4.2 relative reference called 'absolute-path'.
     SBuf &absolutePath() const;
@@ -158,6 +161,10 @@ private:
 
     SBuf parseHost(Parser::Tokenizer &) const;
     int parsePort(Parser::Tokenizer &) const;
+
+    /// implements absolute()
+    /// \param addUserInfo whether userinfo@ should be included
+    SBuf createAbsolute(bool addUserInfo) const;
 
     /**
      \par
@@ -197,7 +204,9 @@ private:
     // pre-assembled URI forms
     mutable SBuf authorityHttp_;     ///< RFC 7230 section 5.3.3 authority, maybe without default-port
     mutable SBuf authorityWithPort_; ///< RFC 7230 section 5.3.3 authority with explicit port
-    mutable SBuf absolute_;          ///< RFC 7230 section 5.3.2 absolute-URI
+    // gets value only if userinfo@ exists
+    mutable SBuf absoluteUriWithUserInfo_; ///< RFC 7230 section 5.3.2 absolute-URI
+    mutable SBuf absoluteUriWithoutUserInfo_; ///< RFC 7230 section 5.3.2 absolute-URI
     mutable SBuf absolutePath_; ///< RFC 3986 section 4.2 absolute-path
 };
 

@@ -697,7 +697,8 @@ AnyP::Uri::parsePort(Parser::Tokenizer &tok) const
 void
 AnyP::Uri::touch()
 {
-    absolute_.clear();
+    absoluteUriWithUserInfo_.clear();
+    absoluteUriWithoutUserInfo_.clear();
     authorityHttp_.clear();
     authorityWithPort_.clear();
     absolutePath_.clear();
@@ -725,36 +726,49 @@ AnyP::Uri::authority(bool requirePort) const
     return requirePort ? authorityWithPort_ : authorityHttp_;
 }
 
-SBuf &
-AnyP::Uri::absolute() const
+SBuf
+AnyP::Uri::createAbsolute(const bool addUserInfo) const
 {
-    if (absolute_.isEmpty()) {
-        // TODO: most URL will be much shorter, avoid allocating this much
-        absolute_.reserveCapacity(MAX_URL);
+    // TODO: most URL will be much shorter, avoid allocating this much
+    SBuf absUrl;
+    absUrl.reserveCapacity(MAX_URL);
 
-        absolute_.append(getScheme().image());
-        absolute_.append(":",1);
-        if (getScheme() != AnyP::PROTO_URN) {
-            absolute_.append("//", 2);
-            const bool allowUserInfo = getScheme() == AnyP::PROTO_FTP ||
-                                       getScheme() == AnyP::PROTO_UNKNOWN;
-
-            if (allowUserInfo && !userInfo().isEmpty()) {
-                static const CharacterSet uiChars = CharacterSet(UserInfoChars())
-                                                    .remove('%')
-                                                    .rename("userinfo-reserved");
-                absolute_.append(Encode(userInfo(), uiChars));
-                absolute_.append("@", 1);
-            }
-            absolute_.append(authority());
-        } else {
-            absolute_.append(host());
-            absolute_.append(":", 1);
+    absUrl.append(getScheme().image());
+    absUrl.append(":",1);
+    if (getScheme() != AnyP::PROTO_URN) {
+        absUrl.append("//", 2);
+        if (addUserInfo) {
+            Assure(!userInfo().isEmpty());
+            static const CharacterSet uiChars = CharacterSet(UserInfoChars())
+                                                .remove('%')
+                                                .rename("userinfo-reserved");
+            absUrl.append(Encode(userInfo(), uiChars));
+            absUrl.append("@", 1);
         }
-        absolute_.append(absolutePath());
+        absUrl.append(authority());
+    } else {
+        absUrl.append(host());
+        absUrl.append(":", 1);
+    }
+    absUrl.append(absolutePath());
+
+    return absUrl;
+}
+
+SBuf &
+AnyP::Uri::absolute(const UserInfoAllowed userInfoAllowed) const
+{
+    if (!userInfo_.isEmpty()) {
+        if (absoluteUriWithUserInfo_.isEmpty())
+            absoluteUriWithUserInfo_ = createAbsolute(true);
     }
 
-    return absolute_;
+    if (absoluteUriWithoutUserInfo_.isEmpty())
+        absoluteUriWithoutUserInfo_ = createAbsolute(false);
+
+    const auto userInfoAllowedWithScheme = getScheme() == AnyP::PROTO_FTP || getScheme() == AnyP::PROTO_UNKNOWN;
+    const bool withUserInfo = !userInfo_.isEmpty() && userInfoAllowed == UserInfoAllowed::on && userInfoAllowedWithScheme;
+    return withUserInfo ? absoluteUriWithUserInfo_ : absoluteUriWithoutUserInfo_;
 }
 
 SBuf &
