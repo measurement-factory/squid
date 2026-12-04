@@ -163,8 +163,8 @@ private:
     int parsePort(Parser::Tokenizer &) const;
 
     /// implements absolute()
-    /// \param allowUserInfo whether userinfo@ (if any) should be included
-    SBuf createAbsolute(bool allowUserInfo) const;
+    /// \param addUserInfo whether userinfo@ should be included
+    SBuf createAbsolute(bool addUserInfo) const;
 
     /**
      \par
@@ -189,9 +189,6 @@ private:
     AnyP::UriScheme scheme_;
 
     SBuf userInfo_; // aka 'URL-login'
-    // Caches absolute() result. It is non-empty only if userInfo_
-    // is present and forbidden
-    mutable SBuf absoluteUriWithoutUserInfo_;
 
     // XXX: uses char[] instead of SBUf to reduce performance regressions
     //      from c_str() since most code using this is not yet using SBuf
@@ -207,7 +204,9 @@ private:
     // pre-assembled URI forms
     mutable SBuf authorityHttp_;     ///< RFC 7230 section 5.3.3 authority, maybe without default-port
     mutable SBuf authorityWithPort_; ///< RFC 7230 section 5.3.3 authority with explicit port
-    mutable SBuf absoluteUri_;       ///< RFC 7230 section 5.3.2 absolute-URI
+    // gets value only if userinfo@ exists
+    mutable SBuf absoluteUriWithUserInfo_; ///< RFC 7230 section 5.3.2 absolute-URI
+    mutable SBuf absoluteUriWithoutUserInfo_; ///< RFC 7230 section 5.3.2 absolute-URI
     mutable SBuf absolutePath_; ///< RFC 3986 section 4.2 absolute-path
 };
 

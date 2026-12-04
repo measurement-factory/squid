@@ -39,7 +39,7 @@ protected:
     void testDefaultConstructor();
     void testEncoding();
     void testUserInfo();
-    void testUserInfoWithScheme(const SBuf &scheme);
+    void testUserInfoWithScheme(const SBuf &scheme, AnyP::UserInfoAllowed userInfoAllowedByScheme);
 };
 CPPUNIT_TEST_SUITE_REGISTRATION(TestUri);
 
@@ -78,29 +78,29 @@ TestUri::testConstructScheme()
 void
 TestUri::testUserInfo()
 {
-    TestUri::testUserInfoWithScheme(SBuf("ftp://"));
-    TestUri::testUserInfoWithScheme(SBuf("custom://"));
-    // other schemes do not allow using userinfo in Uri::absolute()
+    TestUri::testUserInfoWithScheme(SBuf("https://"), AnyP::UserInfoAllowed::off);
+    TestUri::testUserInfoWithScheme(SBuf("http://"), AnyP::UserInfoAllowed::off);
+    TestUri::testUserInfoWithScheme(SBuf("ftp://"), AnyP::UserInfoAllowed::on);
+    TestUri::testUserInfoWithScheme(SBuf("custom://"), AnyP::UserInfoAllowed::on);
 }
 
 void
-TestUri::testUserInfoWithScheme(const SBuf &scheme)
+TestUri::testUserInfoWithScheme(const SBuf &scheme, const AnyP::UserInfoAllowed userInfoAllowedByScheme)
 {
-    SBuf urlValid(scheme);
-    urlValid.append(SBuf("localhost:8080/path"));
-    SBuf urlInvalid(scheme);
-    urlInvalid.append(SBuf("admin/:secret@localhost:8080/path"));
-
-    SBuf url(scheme);
-    url.append(SBuf("admin%2f:secret@localhost:8080/path"));
+    SBuf urlWithoutUserInfo(scheme);
+    urlWithoutUserInfo.append(SBuf("localhost:8080/path"));
+    SBuf urlWithUserInfo(scheme);
+    urlWithUserInfo.append(SBuf("admin%2F:secret@localhost:8080/path"));
 
     AnyP::Uri uri;
-    CPPUNIT_ASSERT(uri.parse(Http::METHOD_GET, url));
-    const auto urlAbsoluteValid = AnyP::Uri::DecodeOrDupe(uri.absolute(AnyP::UserInfoAllowed::off)); // prohibit userinfo explicitly
-    const auto urlAbsoluteInvalid = AnyP::Uri::DecodeOrDupe(uri.absolute()); // UserInfoAllowed::on by default
+    CPPUNIT_ASSERT(uri.parse(Http::METHOD_GET, urlWithUserInfo));
+    auto url = uri.absolute(AnyP::UserInfoAllowed::off); // prohibit userinfo explicitly
+    CPPUNIT_ASSERT_EQUAL(url, urlWithoutUserInfo);
 
-    CPPUNIT_ASSERT_EQUAL(urlAbsoluteValid, urlValid);
-    CPPUNIT_ASSERT_EQUAL(urlAbsoluteInvalid, urlInvalid);
+    if (userInfoAllowedByScheme == AnyP::UserInfoAllowed::on) {
+        url = uri.absolute(); // allowed by default
+        CPPUNIT_ASSERT_EQUAL(url, urlWithUserInfo);
+    }
 }
 
 /*

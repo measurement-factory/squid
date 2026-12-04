@@ -697,7 +697,7 @@ AnyP::Uri::parsePort(Parser::Tokenizer &tok) const
 void
 AnyP::Uri::touch()
 {
-    absoluteUri_.clear();
+    absoluteUriWithUserInfo_.clear();
     absoluteUriWithoutUserInfo_.clear();
     authorityHttp_.clear();
     authorityWithPort_.clear();
@@ -727,7 +727,7 @@ AnyP::Uri::authority(bool requirePort) const
 }
 
 SBuf
-AnyP::Uri::createAbsolute(bool allowUserInfo) const
+AnyP::Uri::createAbsolute(const bool addUserInfo) const
 {
     // TODO: most URL will be much shorter, avoid allocating this much
     SBuf absUrl;
@@ -737,7 +737,8 @@ AnyP::Uri::createAbsolute(bool allowUserInfo) const
     absUrl.append(":",1);
     if (getScheme() != AnyP::PROTO_URN) {
         absUrl.append("//", 2);
-        if (allowUserInfo && !userInfo().isEmpty()) {
+        if (addUserInfo) {
+            Assure(!userInfo().isEmpty());
             static const CharacterSet uiChars = CharacterSet(UserInfoChars())
                                                 .remove('%')
                                                 .rename("userinfo-reserved");
@@ -758,17 +759,16 @@ SBuf &
 AnyP::Uri::absolute(const UserInfoAllowed userInfoAllowed) const
 {
     if (!userInfo_.isEmpty()) {
-        if (userInfoAllowed == UserInfoAllowed::off || (getScheme() != AnyP::PROTO_FTP && getScheme() != AnyP::PROTO_UNKNOWN)) {
-            if (absoluteUriWithoutUserInfo_.isEmpty())
-                absoluteUriWithoutUserInfo_ = createAbsolute(false);
-            return absoluteUriWithoutUserInfo_;
-        }
+        if (absoluteUriWithUserInfo_.isEmpty())
+            absoluteUriWithUserInfo_ = createAbsolute(true);
     }
 
-    if (absoluteUri_.isEmpty())
-        absoluteUri_ = createAbsolute(true);
+    if (absoluteUriWithoutUserInfo_.isEmpty())
+        absoluteUriWithoutUserInfo_ = createAbsolute(false);
 
-    return absoluteUri_;
+    const auto userInfoAllowedWithScheme = getScheme() == AnyP::PROTO_FTP || getScheme() == AnyP::PROTO_UNKNOWN;
+    const bool withUserInfo = !userInfo_.isEmpty() && userInfoAllowed == UserInfoAllowed::on && userInfoAllowedWithScheme;
+    return withUserInfo ? absoluteUriWithUserInfo_ : absoluteUriWithoutUserInfo_;
 }
 
 SBuf &
