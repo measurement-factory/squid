@@ -16,6 +16,7 @@
 #include "fd.h"
 #include "fde.h"
 #include "ipc/MemMap.h"
+#include "security/Io.h"
 #include "security/Session.h"
 #include "SquidConfig.h"
 #include "ssl/bio.h"
@@ -35,8 +36,21 @@ tls_read_method(int fd, char *buf, int len)
     auto session = fd_table[fd].ssl.get();
     debugs(83, 3, "started for session=" << (void*)session);
 
+    // TODO: replace with Security::PrepForIo()
+    Security::ForgetErrors();
+    errno = 0;
+
 #if USE_OPENSSL
     int i = SSL_read(session, buf, len);
+    const auto savedErrno = errno;
+
+    if (i == 0) {
+        const auto unexpectedEof = SSL_get_error(session, i) == SSL_ERROR_SSL;
+        Security::ForgetErrors();
+        errno = savedErrno;
+        if (unexpectedEof)
+            i = -1;
+    }
 #elif USE_GNUTLS
     int i = gnutls_record_recv(session, buf, len);
 #endif
