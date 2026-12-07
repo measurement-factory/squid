@@ -143,7 +143,7 @@ public:
     /// as if calling setPrivateKey(true, true, EvictCached::off).
     /// For private entries, just ensures that the entry remains private, as if
     /// calling setPrivateKey(sharebleWhenPrivate, true, EvictCached::off).
-    void hideFromNewcomers();
+    void hideFromNewcomers(bool permanent = true);
 
     void expireNow();
     /// Makes the StoreEntry private and marks the corresponding entry

@@ -800,13 +800,13 @@ Store::Controller::syncCollapsed(const sfileno xitIndex)
     transients->status(*collapsed, entryStatus);
 
     if (entryStatus.waitingToBeFreed) {
-        const bool marked = markedForDeletion(collapsed->publicKey()); // do not hide if the key has changed
-        if (marked) {
-            debugs(20, 3, "hiding " << *collapsed << " due to waitingToBeFreed");
-            // Just hide: Purging same-key cached entries (if any) is the
-            // responsibility of the worker that marked xitIndex entry for deletion.
-            collapsed->hideFromNewcomers();
-        }
+        // Just hide: Purging same-key cached entries (if any) is the
+        // responsibility of the worker that marked xitIndex entry for deletion.
+        debugs(20, 3, "hiding " << *collapsed << " due to waitingToBeFreed");
+        // whether to hide temporarily before switching to a public Vary marker entry
+        const auto permanent = !entryStatus.waitingToBeReplacedByVary;
+        debugs(20, 7, "permanent " << permanent);
+        collapsed->hideFromNewcomers(permanent);
     }
 
     if (transients->isWriter(*collapsed))
@@ -956,6 +956,13 @@ Store::Controller::updateStarted(const StoreEntry &e)
 {
     if (e.hasTransients())
         transients->updateStarted(e);
+}
+
+void
+Store::Controller::transientsMarkReplacingByVary(const StoreEntry &e)
+{
+    if (e.hasTransients())
+        transients->markReplacingByVary(e);
 }
 
 bool

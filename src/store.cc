@@ -554,13 +554,13 @@ getKeyCounter(void)
 }
 
 void
-StoreEntry::hideFromNewcomers()
+StoreEntry::hideFromNewcomers(const bool permanent)
 {
     debugs(20, 7, *this);
     if (EBIT_TEST(flags, KEY_PRIVATE))
-        setPrivateKey(shareableWhenPrivate, true, EvictCached::off);
+        setPrivateKey(shareableWhenPrivate, permanent, EvictCached::off);
     else
-        setPrivateKey(true, true, EvictCached::off);
+        setPrivateKey(true, permanent, EvictCached::off);
 }
 
 Store::CollapsedEntryTransientsState::CollapsedEntryTransientsState(StoreEntry *e) : entry(e)
@@ -782,6 +782,7 @@ StoreEntry::adjustVary(const KeyScope scope)
         auto entry = storeGetPublic(mem_obj->storeId(), mem_obj->method);
         if (entry == this && scope == ksDefault && hittingRequiresCollapsing()) {
             setPrivateKey(true, false, EvictCached::off);
+            Store::Root().transientsMarkReplacingByVary(*this);
             entry = nullptr;
         }
 
