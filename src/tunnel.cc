@@ -392,8 +392,9 @@ private:
     /// AdaptationAccessCheck answer recipient for Squid-to-server Connection
     void noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answer &);
 
-    /// common code for handling problematic noteRe*modAdaptationCheckDone() outcomes
-    void handleAdaptationFailure(const ErrorDetail::Pointer &);
+    /// Call deleteThis() after closing still-open TCP connections (if any).
+    /// Comm will send TCP RST on connections closed by this method.
+    void endHarshly(const ErrorDetail::Pointer &);
 
 #endif /* USE_ADAPTATION */
 
@@ -1482,7 +1483,7 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
         if (const auto response = dynamic_cast<const HttpReply*>(answer->message.getRaw())) {
             debugs(26, 3, "REQMOD reply is an HTTP response: " << response->sline.status());
             static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_SATISFACTION");
-            handleAdaptationFailure(d); // XXX: This is not really a "Failure"
+            endHarshly(d);
             return;
         }
 
@@ -1491,21 +1492,21 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
 
     case Adaptation::Answer::akBlock: {
         static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_BLOCK");
-        handleAdaptationFailure(d); // XXX: This is not really a "Failure"
+        endHarshly(d);
         return;
     }
 
     case Adaptation::Answer::akError: {
         static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_FAILURE");
         Assure(answer->final); // other errors were bypassed earlier above
-        handleAdaptationFailure(d);
+        endHarshly(d);
         return;
     }
     }
 }
 
 void
-TunnelStateData::handleAdaptationFailure(const ErrorDetail::Pointer &errDetail)
+TunnelStateData::endHarshly(const ErrorDetail::Pointer &errDetail)
 {
     debugs(26, 3, errDetail);
 
@@ -1561,7 +1562,7 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Ans
         if (response->sline.status() != Http::scOkay) {
             debugs(26, 3, "RESPMOD changed HTTP status code to " << response->sline.status());
             static const auto d = MakeNamedErrorDetail("TUNNEL_RESPMOD_ASSUMED_BLOCK");
-            handleAdaptationFailure(d); // XXX: This is not really a "Failure"
+            endHarshly(d);
             return;
         }
 
@@ -1571,14 +1572,14 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Ans
 
     case Adaptation::Answer::akBlock: {
         static const auto d = MakeNamedErrorDetail("TUNNEL_RESPMOD_BLOCK");
-        handleAdaptationFailure(d); // XXX: This is not really a "Failure"
+        endHarshly(d);
         return;
     }
 
     case Adaptation::Answer::akError: {
         static const auto d = MakeNamedErrorDetail("TUNNEL_RESPMOD_FAILURE");
         Assure(answer->final); // other errors were bypassed earlier above
-        handleAdaptationFailure(d);
+        endHarshly(d);
         return;
     }
     }
