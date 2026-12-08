@@ -714,11 +714,11 @@ HttpRequest::storeId()
 }
 
 const SBuf &
-HttpRequest::effectiveRequestUri() const
+HttpRequest::effectiveRequestUri(AnyP::UserInfoAllowed userInfoAllowed) const
 {
     if (method.id() == Http::METHOD_CONNECT || url.getScheme() == AnyP::PROTO_AUTHORITY_FORM)
         return url.authority(true); // host:port
-    return url.absolute();
+    return url.absolute(userInfoAllowed);
 }
 
 NotePairs::Pointer

@@ -13,6 +13,8 @@
 #include "base/TextException.h"
 #include "compat/cppunit.h"
 #include "debug/Stream.h"
+#include "http/MethodType.h"
+#include "http/RequestMethod.h"
 #include "sbuf/Stream.h"
 #include "unitTestMain.h"
 
@@ -29,12 +31,15 @@ class TestUri : public CPPUNIT_NS::TestFixture
     CPPUNIT_TEST(testConstructScheme);
     CPPUNIT_TEST(testDefaultConstructor);
     CPPUNIT_TEST(testEncoding);
+    CPPUNIT_TEST(testUserInfo);
     CPPUNIT_TEST_SUITE_END();
 
 protected:
     void testConstructScheme();
     void testDefaultConstructor();
     void testEncoding();
+    void testUserInfo();
+    void testUserInfoWithScheme(const SBuf &scheme, AnyP::UserInfoAllowed userInfoAllowedByScheme);
 };
 CPPUNIT_TEST_SUITE_REGISTRATION(TestUri);
 
@@ -67,6 +72,35 @@ TestUri::testConstructScheme()
     AnyP::UriScheme ftp_scheme(AnyP::PROTO_FTP);
     AnyP::Uri ftp_url(AnyP::PROTO_FTP);
     CPPUNIT_ASSERT_EQUAL(ftp_scheme, ftp_url.getScheme());
+}
+
+// tests decoding of URLs with percent-encoded userinfo
+void
+TestUri::testUserInfo()
+{
+    TestUri::testUserInfoWithScheme(SBuf("https://"), AnyP::UserInfoAllowed::off);
+    TestUri::testUserInfoWithScheme(SBuf("http://"), AnyP::UserInfoAllowed::off);
+    TestUri::testUserInfoWithScheme(SBuf("ftp://"), AnyP::UserInfoAllowed::on);
+    TestUri::testUserInfoWithScheme(SBuf("custom://"), AnyP::UserInfoAllowed::on);
+}
+
+void
+TestUri::testUserInfoWithScheme(const SBuf &scheme, const AnyP::UserInfoAllowed userInfoAllowedByScheme)
+{
+    SBuf urlWithoutUserInfo(scheme);
+    urlWithoutUserInfo.append(SBuf("localhost:8080/path"));
+    SBuf urlWithUserInfo(scheme);
+    urlWithUserInfo.append(SBuf("admin%2F:secret@localhost:8080/path"));
+
+    AnyP::Uri uri;
+    CPPUNIT_ASSERT(uri.parse(Http::METHOD_GET, urlWithUserInfo));
+    auto url = uri.absolute(AnyP::UserInfoAllowed::off); // prohibit userinfo explicitly
+    CPPUNIT_ASSERT_EQUAL(url, urlWithoutUserInfo);
+
+    if (userInfoAllowedByScheme == AnyP::UserInfoAllowed::on) {
+        url = uri.absolute(); // allowed by default
+        CPPUNIT_ASSERT_EQUAL(url, urlWithUserInfo);
+    }
 }
 
 /*

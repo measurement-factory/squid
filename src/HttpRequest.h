@@ -121,7 +121,7 @@ public:
 #endif
 
     /// RFC 7230 section 5.5 - Effective Request URI
-    const SBuf &effectiveRequestUri() const;
+    const SBuf &effectiveRequestUri(AnyP::UserInfoAllowed userInfoAllowed = AnyP::UserInfoAllowed::on) const;
 
     /**
      * If defined, store_id_program mapped the request URL to this ID.
