@@ -68,6 +68,20 @@
 #include <climits>
 #include <cerrno>
 
+// XXX: Copied from src/base/OnOff.h in modern Squid branches.
+#ifndef SQUID_SRC_BASE_ONOFF_H
+#define SQUID_SRC_BASE_ONOFF_H
+
+/// safer than bool in a list of integer-like function parameters
+enum class OnOff { off, on };
+
+/// whether the given value is "off"; this convenience function converts OnOff
+/// to boolean values without the caller explicitly doing an equality comparison
+inline bool operator !(const OnOff value) { return value == OnOff::off; }
+
+#endif /* SQUID_SRC_BASE_ONOFF_H */
+
+
 #if USE_ADAPTATION
 /// Manages an asynchronous adaptation_access check for adapting bytes read from
 /// a TunnelStateData::Connection object
@@ -190,6 +204,9 @@ public:
     /// called when negotiations with the peer have been successfully completed
     void notePeerReadyToShovel(const Comm::ConnectionPointer &);
 
+    /// Names a boolean Connection::closeSilently() parameter value.
+    using ResetWhenClosing = OnOff;
+
     class Connection
     {
 
@@ -200,6 +217,12 @@ public:
         /// initiates Comm::Connection ownership, including closure monitoring
         template <typename Method>
         void initConnection(const Comm::ConnectionPointer &aConn, Method method, const char *name, TunnelStateData *tunnelState);
+
+        /// Closes an open connection, via comm_remove_close_handler() if requested.
+        /// Does not inform a connection closure callback given to initConnection().
+        /// Does nothing if the connection is already closed.
+        /// \prec !writer
+        void closeSilently(ResetWhenClosing);
 
         /// whether all previously buffered bytes have been consumed and no new
         /// bytes can be read/buffered
@@ -372,6 +395,9 @@ private:
 
     /// AdaptationAccessCheck answer recipient for Squid-to-server Connection
     void noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyAnswerXXX &);
+
+    /// common code for handling problematic noteRe*modAdaptationCheckDone() outcomes
+    void handleAdaptationFailure(const ErrorDetail::Pointer &, bool bypassable);
 
 #endif /* USE_ADAPTATION */
 
@@ -761,6 +787,9 @@ TunnelStateData::retryOrBail(const char *context)
 
     /* bail */
 
+    // TODO: Too early? Finishing writing may take time. Consider stopping this
+    // timer only when the last connection closes: We never retry client.conn
+    // and, hence, quit when both connection are closed.
     peeringTimer.stop();
 
     // TODO: Add sendSavedErrorOr(err_type type, Http::StatusCode, context).
@@ -777,6 +806,18 @@ TunnelStateData::retryOrBail(const char *context)
     // TODO: Refactor FwdState::updateAleWithFinalError(), this code, and
     // ErrorState::BuildHttpReply() to ensure consistent/efficient ALE updates.
     al->updateError(Error(savedError->type, savedError->detail));
+
+    // XXX: The result of the above updateError() call may be lost in some cases
+    // because prepareLogWithRequestDetails() resets `aLogEntry->request->error`
+    // to `request->error`. Above, we updated `aLogEntry->request->error`. The
+    // affected cases may include those where `aLogEntry->request` is the virgin
+    // CONNECT request, and the second `request` is the adapted CONNECT. Both
+    // requests could fail. It is not yet clear how to access-log all failures,
+    // but perhaps we should store them exclusively in ALE instead of
+    // duplicating (or, in our fake PUT request case, tripling!) their storage
+    // location and, hence, making it difficult to log the _first_ error.
+    if (const auto h = http.valid())
+        h->updateError(Error(savedError->type, savedError->detail));
 
     finishWritingAndDelete(client);
 }
@@ -880,6 +921,23 @@ TunnelStateData::readServer(char *, size_t len, Comm::Flag errcode, int xerrno)
 
     if (keepGoingAfterRead(len, errcode, xerrno, server, client))
         copy(len, server, client, WriteClientDone);
+}
+
+void
+TunnelStateData::Connection::closeSilently(const ResetWhenClosing resetWhenClosing)
+{
+    if (Comm::IsConnOpen(conn)) {
+        // If a reader and/or writer is active, and our caller does not
+        // deleteThis(), it will receive ERR_CLOSING and correctly ignore it.
+        Assure(closer);
+        comm_remove_close_handler(conn->fd, closer);
+        closer = nullptr;
+        if (!resetWhenClosing)
+            comm_close(conn->fd);
+        else
+            comm_reset_close(conn);
+        conn = nullptr;
+    }
 }
 
 void
@@ -1401,7 +1459,7 @@ TunnelStateData::startAdaptationAccessCheck()
 }
 
 void
-TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyAnswerXXX &)
+TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answer &answer)
 {
     client.adaptationAccessWait.finish();
 
@@ -1410,7 +1468,71 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyAn
     // bytes that we want to write to the server.
     Assure(Comm::IsConnOpen(client.conn));
 
-    copyClientBytes();
+    if (!answer) {
+        debugs(26, 5, "no REQMOD");
+        copyClientBytes();
+        return;
+    }
+
+    switch (answer->kind) {
+    case Adaptation::Answer::akForward:
+        if (const auto response = dynamic_cast<const HttpReply*>(answer->message.getRaw())) {
+            debugs(26, 3, "REQMOD reply is an HTTP response: " << response->sline.status());
+            static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_SATISFACTION");
+            const auto bypassable = false;
+            handleAdaptationFailure(d, bypassable); // XXX: This is not really a "Failure"
+            return;
+        }
+
+        copyClientBytes(); // XXX: We should be copying adapted bytes, not the virgin ones!
+        return;
+
+    case Adaptation::Answer::akBlock: {
+        static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_BLOCK");
+        const auto bypassable = false;
+        handleAdaptationFailure(d, bypassable); // XXX: This is not really a "Failure"
+        return;
+    }
+
+    case Adaptation::Answer::akError: {
+        static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_FAILURE");
+        handleAdaptationFailure(d, !answer->final);
+        return;
+    }
+    }
+}
+
+void
+TunnelStateData::handleAdaptationFailure(const ErrorDetail::Pointer &errDetail, bool bypassable)
+{
+    debugs(26, 3, (bypassable ? "bypassing " : "honoring ") << errDetail);
+    debugs(26, 3,  "al=" << al);
+
+    if (bypassable) {
+        // XXX: We should remember (and eventually access-log) errDetail.
+        copyClientBytes(); // XXX: Why not copyServerBytes()?
+        return;
+    }
+
+    const auto error = new ErrorState(ERR_CANNOT_FORWARD, Http::scServiceUnavailable, request.getRaw(), al);
+    error->detailError(errDetail);
+    saveError(error);
+
+    // XXX: Partially duplicates the "bail" part of retryOrBail(), including
+    // that code problems.
+    peeringTimer.stop();
+    Assure(savedError);
+    *status_ptr = savedError->httpStatus;
+    al->updateError(Error(savedError->type, savedError->detail));
+    if (const auto h = http.valid())
+        h->updateError(Error(savedError->type, savedError->detail));
+
+    // XXX: The above updated CONNECT ALE. Should not we update PUT ALE as well? And access-log that PUT??
+
+    // We do not let any pending I/O to finish after one adaptation direction signaled termination.
+    client.closeSilently(ResetWhenClosing::on);
+    server.closeSilently(ResetWhenClosing::on);
+    deleteThis();
 }
 
 void
@@ -1439,6 +1561,9 @@ tunnelConnectedWriteDone(const Comm::ConnectionPointer &conn, char *, size_t len
     TunnelStateData *tunnelState = (TunnelStateData *)data;
     debugs(26, 3, tunnelState->client << ", flag=" << flag);
     tunnelState->client.writer = nullptr;
+
+    if (flag == Comm::ERR_CLOSING)
+        return;
 
     if (flag != Comm::OK) {
         *tunnelState->status_ptr = Http::scInternalServerError;
