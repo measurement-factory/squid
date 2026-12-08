@@ -397,7 +397,7 @@ private:
     void noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyAnswerXXX &);
 
     /// common code for handling problematic noteRe*modAdaptationCheckDone() outcomes
-    void handleAdaptationFailure(const ErrorDetail::Pointer &, bool bypassable);
+    void handleAdaptationFailure(const ErrorDetail::Pointer &);
 
 #endif /* USE_ADAPTATION */
 
@@ -1474,13 +1474,19 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
         return;
     }
 
+    if (answer->kind == Adaptation::Answer::akError && !answer->final) {
+        debugs(26, 5, "bypassing REQMOD");
+        // TODO: Remember and log the error we are bypassing here?
+        copyClientBytes();
+        return;
+    }
+
     switch (answer->kind) {
     case Adaptation::Answer::akForward:
         if (const auto response = dynamic_cast<const HttpReply*>(answer->message.getRaw())) {
             debugs(26, 3, "REQMOD reply is an HTTP response: " << response->sline.status());
             static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_SATISFACTION");
-            const auto bypassable = false;
-            handleAdaptationFailure(d, bypassable); // XXX: This is not really a "Failure"
+            handleAdaptationFailure(d); // XXX: This is not really a "Failure"
             return;
         }
 
@@ -1489,30 +1495,23 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
 
     case Adaptation::Answer::akBlock: {
         static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_BLOCK");
-        const auto bypassable = false;
-        handleAdaptationFailure(d, bypassable); // XXX: This is not really a "Failure"
+        handleAdaptationFailure(d); // XXX: This is not really a "Failure"
         return;
     }
 
     case Adaptation::Answer::akError: {
         static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_FAILURE");
-        handleAdaptationFailure(d, !answer->final);
+        Assure(answer->final); // other errors were bypassed earlier above
+        handleAdaptationFailure(d);
         return;
     }
     }
 }
 
 void
-TunnelStateData::handleAdaptationFailure(const ErrorDetail::Pointer &errDetail, bool bypassable)
+TunnelStateData::handleAdaptationFailure(const ErrorDetail::Pointer &errDetail)
 {
-    debugs(26, 3, (bypassable ? "bypassing " : "honoring ") << errDetail);
-    debugs(26, 3,  "al=" << al);
-
-    if (bypassable) {
-        // XXX: We should remember (and eventually access-log) errDetail.
-        copyClientBytes(); // XXX: Why not copyServerBytes()?
-        return;
-    }
+    debugs(26, 3, errDetail);
 
     const auto error = new ErrorState(ERR_CANNOT_FORWARD, Http::scServiceUnavailable, request.getRaw(), al);
     error->detailError(errDetail);
