@@ -7274,9 +7274,10 @@ DOC_START
        Squid collapses two kinds of requests: regular client requests
        received on one of the listening ports and internal "cache
        revalidation" requests which are triggered by those regular
-       requests hitting a stale cached object. Revalidation collapsing
-       is currently disabled for Squid instances containing SMP-aware
-       disk or memory caches and for Vary-controlled cached objects.
+       requests hitting a stale cached object. Both regular and revalidation
+       collapsing are currently disabled for Vary-controlled cached objects.
+       Revalidation collapsing is disabled also for Squid instances containing
+       SMP-aware disk or memory caches.
 
        A response reused by the collapsed request is deemed fresh in that
        request processing context -- Squid does not apply refresh_pattern and
