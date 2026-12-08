@@ -81,7 +81,6 @@ inline bool operator !(const OnOff value) { return value == OnOff::off; }
 
 #endif /* SQUID_SRC_BASE_ONOFF_H */
 
-
 #if USE_ADAPTATION
 /// Manages an asynchronous adaptation_access check for adapting bytes read from
 /// a TunnelStateData::Connection object
