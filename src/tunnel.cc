@@ -94,10 +94,6 @@ public:
     /// `g` was not nil, noteAdaptationAnswer(a) answer `a`.
     using Answer = std::optional<Adaptation::Answer>;
 
-    /// This temporary alias marks Answer-dependent code that needs to be fixed
-    /// to actually honor the answer value.
-    using MyAnswerXXX = Answer;
-
     TunnelAdaptationAccessCheck(const Adaptation::ServiceFilter &, const AsyncCallback<Answer> &);
 
 private:
@@ -391,10 +387,10 @@ private:
 
 #if USE_ADAPTATION
     /// AdaptationAccessCheck answer recipient for client-to-Squid Connection
-    void noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyAnswerXXX &);
+    void noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answer &);
 
     /// AdaptationAccessCheck answer recipient for Squid-to-server Connection
-    void noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyAnswerXXX &);
+    void noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answer &);
 
     /// common code for handling problematic noteRe*modAdaptationCheckDone() outcomes
     void handleAdaptationFailure(const ErrorDetail::Pointer &);
@@ -1535,7 +1531,7 @@ TunnelStateData::handleAdaptationFailure(const ErrorDetail::Pointer &errDetail)
 }
 
 void
-TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyAnswerXXX &)
+TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answer &answer)
 {
     server.adaptationAccessWait.finish();
 
@@ -1544,7 +1540,48 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::MyA
     // bytes that we want to write to the client.
     Assure(Comm::IsConnOpen(server.conn));
 
-    copyServerBytes();
+    if (!answer) {
+        debugs(26, 5, "no RESPMOD");
+        copyServerBytes();
+        return;
+    }
+
+    if (answer->kind == Adaptation::Answer::akError && !answer->final) {
+        debugs(26, 5, "bypassing RESPMOD");
+        // TODO: Remember and log the error we are bypassing here?
+        copyServerBytes();
+        return;
+    }
+
+    switch (answer->kind) {
+    case Adaptation::Answer::akForward: {
+
+        const auto response = dynamic_cast<const HttpReply*>(answer->message.getRaw());
+        Assure(response);
+        if (response->sline.status() != Http::scOkay) {
+            debugs(26, 3, "RESPMOD changed HTTP status code to " << response->sline.status());
+            static const auto d = MakeNamedErrorDetail("TUNNEL_RESPMOD_ASSUMED_BLOCK");
+            handleAdaptationFailure(d); // XXX: This is not really a "Failure"
+            return;
+        }
+
+        copyServerBytes(); // XXX: We should be copying adapted bytes, not the virgin ones!
+        return;
+    }
+
+    case Adaptation::Answer::akBlock: {
+        static const auto d = MakeNamedErrorDetail("TUNNEL_RESPMOD_BLOCK");
+        handleAdaptationFailure(d); // XXX: This is not really a "Failure"
+        return;
+    }
+
+    case Adaptation::Answer::akError: {
+        static const auto d = MakeNamedErrorDetail("TUNNEL_RESPMOD_FAILURE");
+        Assure(answer->final); // other errors were bypassed earlier above
+        handleAdaptationFailure(d);
+        return;
+    }
+    }
 }
 
 #endif /* USE_ADAPTATION */
