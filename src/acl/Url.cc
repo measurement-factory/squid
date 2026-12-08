@@ -19,8 +19,7 @@ Acl::UrlCheck::match(ACLChecklist * const ch)
 {
     const auto checklist = Filled(ch);
 
-    const auto uri = checklist->request->url.absolute(AnyP::UserInfoAllowed::off);
     // TODO: Consider refactoring so that effectiveRequestUri() returns decoded URI.
-    return data->match(AnyP::Uri::DecodeOrDupe(uri).c_str());
+    return data->match(AnyP::Uri::DecodeOrDupe(checklist->request->effectiveRequestUri(AnyP::UserInfoAllowed::off)).c_str());
 }
 
