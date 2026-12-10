@@ -736,7 +736,7 @@ Store::Controller::allowCollapsing(StoreEntry *e, const RequestFlags &reqFlags,
 {
     // TODO: Avoid key scope changes here by either dropping neighbors_do_private_keys
     // support or teaching storeCreateEntry() to respect the refresh flag.
-    const KeyScope keyScope = reqFlags.refresh ? ksRevalidation : ksDefault;
+    const KeyScope keyScope = reqFlags.refresh ? ksRevalidation : ksCollapsedVaryCandidate;
     // set the flag now so that it gets copied into the Transients entry
     e->setCollapsingRequirement(true);
     if (e->makePublicWith(keyScope)) { // this is needed for both local and SMP collapsing
@@ -803,16 +803,21 @@ Store::Controller::syncCollapsed(const sfileno xitIndex)
         // Just hide: Purging same-key cached entries (if any) is the
         // responsibility of the worker that marked xitIndex entry for deletion.
         debugs(20, 3, "hiding " << *collapsed << " due to waitingToBeFreed");
-        // whether to hide temporarily before switching to a public Vary marker entry
-        const auto permanent = !entryStatus.waitingToBeReplacedByVary;
-        debugs(20, 7, "permanent " << permanent);
-        collapsed->hideFromNewcomers(permanent);
+        collapsed->hideFromNewcomers();
     }
 
     if (transients->isWriter(*collapsed))
         return; // readers can only change our waitingToBeFreed flag
 
     assert(transients->isReader(*collapsed));
+
+    if (entryStatus.collapsedVaryCandidateApplied) {
+        Assure(collapsed->publicKeyScope() == ksCollapsedVaryCandidateEqual);
+        transientsDisconnect(*collapsed);
+        const auto key = collapsed->calcPublicKey(ksDefault);
+        collapsed->forcePublicKey(key);
+        transients->monitorIo(collapsed, key, Store::ioReading);
+    }
 
     if (collapsed->mem_obj->xitTable.isCollapsedSlave()) {
         if (!entryStatus.hasUpdater) {
@@ -959,10 +964,10 @@ Store::Controller::updateStarted(const StoreEntry &e)
 }
 
 void
-Store::Controller::transientsMarkReplacingByVary(const StoreEntry &e)
+Store::Controller::applyCollapsedVaryCandidate(MemObject::XitTable &xitTable)
 {
-    if (e.hasTransients())
-        transients->markReplacingByVary(e);
+    if (transients)
+        transients->applyCollapsedVaryCandidate(xitTable);
 }
 
 bool

@@ -35,7 +35,7 @@ public:
         bool waitingToBeFreed = false; ///< whether the entry was marked for deletion
         bool hasUpdater = false; ///< whether the collapsed revalidation initiator has an associated transients entry
         bool writerUpdateApplied = false; ///< whether some worker updated the collapsed revalidation entry
-        bool waitingToBeReplacedByVary = false;
+        bool collapsedVaryCandidateApplied = false;
     };
 
     Transients();
@@ -73,7 +73,7 @@ public:
     void disconnect(StoreEntry &);
     void disconnect(MemObject::XitTable &);
 
-    void markReplacingByVary(const StoreEntry &);
+    void applyCollapsedVaryCandidate(const MemObject::XitTable &);
 
     /* Store API */
     StoreEntry *get(const cache_key *) override;

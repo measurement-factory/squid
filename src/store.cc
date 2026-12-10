@@ -521,13 +521,17 @@ StoreEntry::doAbandon(const char *context)
 StoreEntry *
 storeGetPublic(const char *uri, const HttpRequestMethod& method)
 {
-    return Store::Root().find(storeKeyPublic(uri, method));
+    auto entry = Store::Root().find(storeKeyPublic(uri, method));
+    return entry ? entry : Store::Root().find(storeKeyPublic(uri, method, KeyScope::ksCollapsedVaryCandidate));
 }
 
 StoreEntry *
 storeGetPublicByRequestMethod(HttpRequest * req, const HttpRequestMethod& method, const KeyScope keyScope)
 {
-    return Store::Root().find(storeKeyPublicByRequestMethod(req, method, keyScope));
+    if (auto entry = Store::Root().find(storeKeyPublicByRequestMethod(req, method, keyScope)))
+        return entry;
+
+    return (keyScope == ksDefault) ? Store::Root().find(storeKeyPublicByRequestMethod(req, method, KeyScope::ksCollapsedVaryCandidate)) : nullptr;
 }
 
 StoreEntry *
@@ -554,20 +558,21 @@ getKeyCounter(void)
 }
 
 void
-StoreEntry::hideFromNewcomers(const bool permanent)
+StoreEntry::hideFromNewcomers()
 {
     debugs(20, 7, *this);
     if (EBIT_TEST(flags, KEY_PRIVATE))
-        setPrivateKey(shareableWhenPrivate, permanent, EvictCached::off);
+        setPrivateKey(shareableWhenPrivate, true, EvictCached::off);
     else
-        setPrivateKey(true, permanent, EvictCached::off);
+        setPrivateKey(true, true, EvictCached::off);
 }
 
-Store::CollapsedEntryTransientsState::CollapsedEntryTransientsState(StoreEntry *e) : entry(e)
+Store::CollapsedEntryTransientsState::CollapsedEntryTransientsState(StoreEntry *e, std::optional<KeyScope> scope)
+    :entry(e), keyScope(scope)
 {
     assert(entry && entry->locked());
-    entry->lock("CollapsedEntryTransientsState");
-    if (entry->isSmpCollapsedRevalidationInitiator()) {
+    if (keyScope) {
+        entry->lock("CollapsedEntryTransientsState");
         xitTable = entry->mem_obj->xitTable;
         entry->mem_obj->xitTable.close();
     }
@@ -580,7 +585,8 @@ Store::CollapsedEntryTransientsState::~CollapsedEntryTransientsState()
         entry->mem_obj->xitTable = xitTable;
         xitTable = MemObject::XitTable();
     }
-    entry->unlock("CollapsedEntryTransientsState");
+    if (keyScope)
+        entry->unlock("CollapsedEntryTransientsState");
 }
 
 void
@@ -591,8 +597,15 @@ Store::CollapsedEntryTransientsState::release()
         assert(entry->mem_obj->xitTable.isOpen());
         assert(entry->mem_obj->xitTable.index != xitTable.index);
 
-        // notify via the old transients entry about the update
-        Store::Root().updateCompletedByFreshResponse(xitTable);
+        Assure(keyScope);
+        if (keyScope.value() == ksRevalidation) {
+            // notify via the old transients entry about the update
+            Store::Root().updateCompletedByFreshResponse(xitTable);
+        } else {
+            // notify via the old collapsed transients entry about the scope change
+            Assure(keyScope.value() == ksCollapsedVaryCandidate);
+            Store::Root().applyCollapsedVaryCandidate(xitTable);
+        }
         Store::Root().transientsDisconnect(xitTable);
         xitTable = MemObject::XitTable();
     }
@@ -640,14 +653,19 @@ StoreEntry::setPublicKey(const KeyScope scope)
 {
     debugs(20, 3, *this);
 
-    Assure(scope == ksDefault || scope == ksRevalidation);
+    Assure(scope == ksDefault || scope == ksRevalidation || scope == ksCollapsedVaryCandidate);
 
+    auto publicKeyStatus = ksOther;
     if (key && !EBIT_TEST(flags, KEY_PRIVATE)) {
-        const auto publicKeyStatus = publicKeyScope();
+        publicKeyStatus = publicKeyScope();
         // ksDefault -> ksRevalitation switch is not supported
         Assure(publicKeyStatus != ksDefaultEqual || scope != ksRevalidation);
-        if ((publicKeyStatus == ksDefaultEqual && scope == ksDefault) || (publicKeyStatus == ksRevalidationEqual && scope == ksRevalidation))
+        if ((publicKeyStatus == ksDefaultEqual && scope == ksDefault) ||
+            (publicKeyStatus == ksRevalidationEqual && scope == ksRevalidation) ||
+            (publicKeyStatus == ksCollapsedVaryCandidateEqual && scope == ksCollapsedVaryCandidate)) {
             return true; // Nothing to do: Already have a public key with the requested scope.
+        }
+
         // TODO: Address the following concern when adding support for SMP
         // collapsed revalidation (which implies `transients` existence): Our
         // public key K1 implies that we are in `transients`, indexed under K1.
@@ -674,10 +692,15 @@ StoreEntry::setPublicKey(const KeyScope scope)
     assert(!EBIT_TEST(flags, RELEASE_REQUEST));
 
     try {
-        EntryGuard newVaryMarker(adjustVary(scope), "setPublicKey+failure");
+        EntryGuard newVaryMarker(adjustVary(), "setPublicKey+failure");
         const cache_key *pubKey = calcPublicKey(scope);
         Store::Root().evictIfFound(pubKey);
-        Store::CollapsedEntryTransientsState collapsedEntryState(this);
+        std::optional<KeyScope> prevKeyScope;
+        if (isSmpCollapsedRevalidationInitiator())
+            prevKeyScope = ksRevalidation;
+        if (publicKeyStatus == ksCollapsedVaryCandidateEqual && publicKey())
+            prevKeyScope = ksCollapsedVaryCandidate;
+        Store::CollapsedEntryTransientsState collapsedEntryState(this, prevKeyScope);
         Store::Root().addWriting(this, pubKey);
         collapsedEntryState.release();
         forcePublicKey(pubKey);
@@ -703,6 +726,9 @@ StoreEntry::publicKeyScope() const
         return ksDefaultEqual;
     if (storeKeyHashCmp(pubKey, calcPublicKey(ksRevalidation)) == 0)
         return ksRevalidationEqual;
+    if (storeKeyHashCmp(pubKey, calcPublicKey(ksCollapsedVaryCandidate)) == 0)
+        return ksCollapsedVaryCandidateEqual;
+
     return ksOther;
 }
 
@@ -746,7 +772,7 @@ StoreEntry::calcPublicKey(const KeyScope keyScope) const
 /// \returns new (locked) Vary marker StoreEntry or, if none was needed, nil
 /// \throws std::exception on failures
 StoreEntry *
-StoreEntry::adjustVary(const KeyScope scope)
+StoreEntry::adjustVary()
 {
     assert(mem_obj);
 
@@ -765,10 +791,8 @@ StoreEntry::adjustVary(const KeyScope scope)
              * to record the new variance key
              */
             request->vary_headers.clear();       /* free old "bad" variance key */
-            if (StoreEntry *pe = storeGetPublic(mem_obj->storeId(), mem_obj->method)) {
-                if (pe != this)
-                    pe->release(true);
-            }
+            if (StoreEntry *pe = storeGetPublic(mem_obj->storeId(), mem_obj->method))
+                pe->release(true);
         }
 
         /* Make sure the request knows the variance status */
@@ -777,16 +801,8 @@ StoreEntry::adjustVary(const KeyScope scope)
     }
 
     // TODO: storeGetPublic() calls below may create unlocked entries.
-    if (!mem_obj->vary_headers.isEmpty()) {
     // We should add/use storeHas() API or lock/unlock those entries.
-        auto entry = storeGetPublic(mem_obj->storeId(), mem_obj->method);
-        if (entry == this && scope == ksDefault && hittingRequiresCollapsing()) {
-            setPrivateKey(true, false, EvictCached::off);
-            Store::Root().transientsMarkReplacingByVary(*this);
-            entry = nullptr;
-        }
-
-        if (!entry) {
+    if (!mem_obj->vary_headers.isEmpty() && !Store::Root().find(storeKeyPublic(mem_obj->storeId(), mem_obj->method))) {
         /* Create "vary" base object */
         StoreEntry *pe = storeCreateEntry(mem_obj->storeId(), mem_obj->logUri(), request->flags, request->method);
         // XXX: storeCreateEntry() already tries to make `pe` public under
@@ -829,7 +845,6 @@ StoreEntry::adjustVary(const KeyScope scope)
         pe->completeSuccessfully("wrote the entire Vary marker object");
 
         return pe;
-        }
     }
     return nullptr;
 }
@@ -1789,9 +1804,9 @@ StoreEntry::storeErrorResponse(HttpReply *reply)
     buffer();
     replaceHttpReply(HttpReplyPointer(reply));
     flush();
-    completeSuccessfully("replaceHttpReply() stored the entire error");
     negativeCache();
     releaseRequest(false); // if it is safe to negatively cache, sharing is OK
+    completeSuccessfully("replaceHttpReply() stored the entire error");
     unlock("StoreEntry::storeErrorResponse");
 }
 

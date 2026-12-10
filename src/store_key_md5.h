@@ -17,13 +17,15 @@
 
 typedef enum {
     ksDefault = 0,
-    ksRevalidation
+    ksRevalidation,
+    ksCollapsedVaryCandidate
 } KeyScope;
 
 /// the result of comparing two public keys
 typedef enum {
-    ksDefaultEqual = 0, ///< keys are equal with ksDefault scope
-    ksRevalidationEqual, ///< keys are equal with ksRevalidation scope
+    ksDefaultEqual = 0, ///< keys are equal and have ksDefault scope
+    ksRevalidationEqual, ///< keys are equal and have ksRevalidation scope
+    ksCollapsedVaryCandidateEqual, ///< keys are equal and have ksVaryCandidate scope
     ksOther ///< keys are different
 } KeyScopeStatus;
 

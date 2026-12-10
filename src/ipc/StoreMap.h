@@ -93,7 +93,7 @@ public:
     /// false if the writer failed to finish update of a collapsed revalidation entry
     std::atomic<uint8_t> writerUpdateApplied;
 
-    std::atomic<uint8_t> waitingToBeReplacedByVary;
+    std::atomic<uint8_t> collapsedVaryCandidateApplied;
 
     // fields marked with [app] can be modified when appending-while-reading
     // fields marked with [update] can be modified when updating-while-reading
@@ -276,7 +276,7 @@ public:
     /// to the entry being updated
     void updateApplied(sfileno);
 
-    void setReplacingByVary(sfileno);
+    void setCollapsedVaryCandidateApplied(sfileno);
 
     /// finds, locks, and returns an anchor for an empty key position,
     /// erasing the old entry (if any)

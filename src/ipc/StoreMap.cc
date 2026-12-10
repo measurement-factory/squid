@@ -82,11 +82,11 @@ Ipc::StoreMap::updateApplied(const sfileno fileno)
 }
 
 void
-Ipc::StoreMap::setReplacingByVary(const sfileno fileno)
+Ipc::StoreMap::setCollapsedVaryCandidateApplied(const sfileno fileno)
 {
     Anchor &inode = anchorAt(fileno);
     Assure(inode.writing() || inode.reading());
-    inode.waitingToBeReplacedByVary = true;
+    inode.collapsedVaryCandidateApplied = true;
 }
 
 int
@@ -1134,7 +1134,7 @@ Ipc::StoreMapAnchor::rewind()
     writerHalted = false;
     hasUpdater = false;
     writerUpdateApplied = false;
-    waitingToBeReplacedByVary = false;
+    collapsedVaryCandidateApplied = false;
     // but keep the lock
 }
 

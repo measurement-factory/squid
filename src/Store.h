@@ -125,6 +125,10 @@ public:
     void clearPrivate();
     bool setPublicKey(const KeyScope keyScope = ksDefault);
 
+    void forcePublicKey(const cache_key *newkey);
+
+    KeyScopeStatus publicKeyScope() const;
+
     /// \returns public key (if the entry has it) or nil (otherwise)
     const cache_key *publicKey() const {
         return (!EBIT_TEST(flags, KEY_PRIVATE)) ?
@@ -143,7 +147,7 @@ public:
     /// as if calling setPrivateKey(true, true, EvictCached::off).
     /// For private entries, just ensures that the entry remains private, as if
     /// calling setPrivateKey(sharebleWhenPrivate, true, EvictCached::off).
-    void hideFromNewcomers(bool permanent = true);
+    void hideFromNewcomers();
 
     void expireNow();
     /// Makes the StoreEntry private and marks the corresponding entry
@@ -343,9 +347,7 @@ protected:
 private:
     void doAbandon(const char *context);
     bool checkTooBig() const;
-    void forcePublicKey(const cache_key *newkey);
-    StoreEntry *adjustVary(KeyScope);
-    KeyScopeStatus publicKeyScope() const;
+    StoreEntry *adjustVary();
 
     /// flags [truncated or too big] entry with ENTRY_BAD_LENGTH and releases it
     void lengthWentBad(const char *reason);
@@ -431,7 +433,7 @@ void Maintain(void *unused);
 class CollapsedEntryTransientsState
 {
 public:
-    CollapsedEntryTransientsState(StoreEntry *e);
+    CollapsedEntryTransientsState(StoreEntry *, std::optional<KeyScope>);
 
     ~CollapsedEntryTransientsState();
 
@@ -441,6 +443,7 @@ public:
 
     StoreEntry *entry; ///< the StoreEntry that switches its transients entry
     MemObject::XitTable xitTable; ///< stores the entry's old transients index
+    std::optional<KeyScope> keyScope; ///< the entry's old key scope
 };
 
 }; // namespace Store

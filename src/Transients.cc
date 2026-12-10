@@ -291,7 +291,7 @@ Transients::status(const StoreEntry &entry, Transients::EntryStatus &entryStatus
     entryStatus.waitingToBeFreed = anchor.waitingToBeFreed;
     entryStatus.hasUpdater = anchor.hasUpdater;
     entryStatus.writerUpdateApplied = anchor.writerUpdateApplied;
-    entryStatus.waitingToBeReplacedByVary = anchor.waitingToBeReplacedByVary;
+    entryStatus.collapsedVaryCandidateApplied = anchor.collapsedVaryCandidateApplied;
 }
 
 void
@@ -319,15 +319,14 @@ Transients::updateStarted(const StoreEntry &entry)
 }
 
 void
-Transients::markReplacingByVary(const StoreEntry &entry)
+Transients::applyCollapsedVaryCandidate(const MemObject::XitTable &xitTable)
 {
-    Assure(entry.hasTransients());
-    Assure(isWriter(entry));
-    const auto &xitTable = entry.mem_obj->xitTable;
+    Assure(xitTable.io == Store::ioWriting);
     const auto &anchor = map->writeableEntry(xitTable.index);
-    if (!anchor.waitingToBeReplacedByVary) {
-        map->setReplacingByVary(xitTable.index);
-        CollapsedForwarding::Broadcast(entry);
+    Assure(xitTable.index >= 0);
+    if (!anchor.collapsedVaryCandidateApplied) {
+        map->setCollapsedVaryCandidateApplied(xitTable.index);
+        CollapsedForwarding::Broadcast(xitTable.index, false);
     }
 }
 
