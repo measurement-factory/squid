@@ -14,6 +14,7 @@
 #include "base/CbcPointer.h"
 #include "base/JobWait.h"
 #include "base/Raw.h"
+#include "BodyPipe.h"
 #include "CachePeer.h"
 #include "cbdata.h"
 #include "client_side.h"
@@ -84,14 +85,14 @@ inline bool operator !(const OnOff value) { return value == OnOff::off; }
 #if USE_ADAPTATION
 /// Manages an asynchronous adaptation_access check for adapting bytes read from
 /// a TunnelStateData::Connection object
-class TunnelAdaptationAccessCheck: public Adaptation::Initiator
+class TunnelAdaptationAccessCheck: public Adaptation::Initiator, public BodyProducer, public BodyConsumer
 {
     CBDATA_CHILD(TunnelAdaptationAccessCheck);
 
 public:
-    /// The combined result of noteAdaptationAclCheckDone(g) callback and, if
-    /// `g` was not nil, noteAdaptationAnswer(a) answer `a`.
-    using Answer = std::optional<Adaptation::Answer>;
+    /// Whether TunnelStateData should pipe bytes read at our vectoring point to us.
+    using AdaptBytes = OnOff;
+    using Answer = AdaptBytes;
 
     TunnelAdaptationAccessCheck(const Adaptation::ServiceFilter &, const AsyncCallback<Answer> &);
 
@@ -114,19 +115,80 @@ private:
     void noteAdaptationAclCheckDone(Adaptation::ServiceGroupPointer) override;
     void noteAdaptationAnswer(const Adaptation::Answer &) override;
 
+    /* BodyProducer API */
+    void noteMoreBodySpaceAvailable(RefCount<BodyPipe>) override { Assure(!"XXX: implement me"); }
+    void noteBodyConsumerAborted(RefCount<BodyPipe>) override { Assure(!"XXX: implement me"); }
+
+    /* BodyConsumer API */
+    void noteMoreBodyDataAvailable(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+    void noteBodyProductionEnded(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+    void noteBodyProducerAborted(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+
 private:
     Adaptation::ServiceFilter filter_; ///< adaptation service search parameters
     AsyncCallback<Answer> callback_; ///< answer destination
 
     /// primary adaptation decision maker and adaptation task handler
     CbcPointer<Adaptation::Initiate> adaptationSource_;
+
+    BodyPipe::Pointer virginBodyDestination_; ///< from the tunnel to the adaptation service
+    BodyPipe::Pointer adaptedBodySource_; ///< from the adaptation service to the tunnel
 };
 
-namespace Adaptation {
-// TunnelAdaptationAccessCheck::Answer is declared in the global namespace, but
-// it is just an alias for std::optional instantiation that lives in `Adaptation`.
+/// reports TunnelAdaptationAccessCheck callback argument (for debugging)
 static std::ostream &operator <<(std::ostream &, const TunnelAdaptationAccessCheck::Answer &);
-} // namespace Adaptation
+
+#if XXX_USE_OR_DELETE
+/// Manages an asynchronous communication with adaptation service(s) selected by
+/// TunnelAdaptationAccessCheck:
+/// * Uses BodyProducer API to send virgin tunneled bytes read from an
+///   TunnelStateData::Connection object called `source_`.
+/// * Uses BodyConsumer API to receives adapted bytes to be written into an
+///   TunnelStateData::Connection object called `destination_`.
+class TunnelBodyAdapter: public BodyProducer, public BodyConsumer
+{
+    CBDATA_CHILD(TunnelBodyAdapter);
+
+public:
+    /// XXX
+    class Answer { public: bool success = false }; // XXX: Format.
+
+    TunnelBodyAdapter(const Adaptation::ServiceFilter &, const AsyncCallback<Answer> &);
+
+private:
+    /// Stop if our initiator is gone or is no longer interested in our results.
+    /// Asynchronous callback methods use this check to terminate this job when
+    /// it is no longer needed.
+    /// \retval true indicates that the job is stopping; the callback should just exit
+    bool abortOnBadInitiator();
+
+    /// Inform our initiator about the final adaptation outcome.
+    void sendAnswer(const Answer &);
+
+    /* AsyncJob API */
+    void start() override;
+    bool doneAll() const override;
+    void swanSong() override;
+
+    /* BodyProducer API */
+    void noteMoreBodySpaceAvailable(RefCount<BodyPipe>) override { Assure(!"XXX: implement me"); }
+    void noteBodyConsumerAborted(RefCount<BodyPipe>) override { Assure(!"XXX: implement me"); }
+
+    /* BodyConsumer API */
+    void noteMoreBodyDataAvailable(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+    void noteBodyProductionEnded(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+    void noteBodyProducerAborted(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+
+private:
+    Adaptation::ServiceFilter filter_; ///< adaptation service search parameters
+    AsyncCallback<Answer> callback_; ///< answer destination
+
+    /// primary adaptation decision maker and adaptation task handler
+    /// XXX: Use or delete CbcPointer<Adaptation::Initiate> adaptationSource_;
+};
+
+static std::ostream &operator <<(std::ostream &, const TunnelBodyAdapter::Answer &);
+#endif // XXX_USE_OR_DELETE
 
 #endif /* USE_ADAPTATION */
 
@@ -277,6 +339,9 @@ public:
         /// connection (i.e. the REQMOD check for the client-to-Squid Connection
         /// and the RESPMOD check for the Squid-to-server one)
         JobWait<TunnelAdaptationAccessCheck> adaptationAccessWait;
+        /// Whether to give read bytes for the adaptation job to inspect
+        /// (instead of writing them to the other Connection).
+        bool adaptBytes = false; // XXX: Use this!
 #endif
 
     private:
@@ -486,7 +551,7 @@ TunnelAdaptationAccessCheck::start()
         return;
 
     if (!Adaptation::AccessCheck::Start(filter_, this))
-        sendAnswer(std::nullopt);
+        sendAnswer(AdaptBytes::off);
 }
 
 bool
@@ -498,11 +563,21 @@ TunnelAdaptationAccessCheck::doneAll() const
 void
 TunnelAdaptationAccessCheck::swanSong()
 {
-    // The call below works in all three possible swanSong() states:
-    // * We have sent an answer before: sendAnswer() does nothing.
-    // * Initiator gone/disinterested: sendAnswer() clears the callback.
-    // * Other: sendAnswer() imports initiator about our failure to compute an answer.
-    sendAnswer(Adaptation::Answer::Error(true));
+    if (callback_) {
+        // Something went wrong, preventing a sendAnswer() call.
+        static const auto d = MakeNamedErrorDetail("TUNNEL_MOD_SWANSONG");
+        endHarshly(d);
+        return;
+    }
+
+    if (virginBodyDestination_)
+        stopProducingFor(virginBodyDestination_, false);
+
+    if (adaptedBodySource_)
+        stopConsumingFrom(adaptedBodySource_);
+
+    if (adaptationSource_.set())
+        announceInitiatorAbort(adaptationSource_);
 }
 
 void
@@ -522,7 +597,74 @@ TunnelAdaptationAccessCheck::noteAdaptationAnswer(const Adaptation::Answer &answ
         return;
     }
 
-    sendAnswer(answer);
+    if (answer->kind == Adaptation::Answer::akError && !answer->final) {
+        debugs(26, 5, "bypassing REQMOD error");
+        // TODO: Remember and log the error we are bypassing here?
+        sendAnswer(AdaptBytes::off);
+        return;
+    }
+
+    if (const auto errorDetail = grokFinalAnswer(answer))
+        return endHarshly(errorDetail);
+
+    // subscribe to receive adapted body
+    Assure(answer.message);
+    Assure(answer.message->body_pipe);
+    adaptedBodySource_ = answer.message->body_pipe;
+    const auto didSetConsumer = adaptedBodySource_->setConsumerIfNotLate(this);
+    // assume that adaptation does not auto-consume on failures
+    Assure(didSetConsumer);
+    sendAnswer(AdaptBytes::on);
+}
+
+ErrorDetail::Pointer
+TunnelAdaptationAccessCheck::grokFinalAnswer(const Adaptation::Answer &answer)
+{
+    switch (answer->kind) {
+    case Adaptation::Answer::akForward: {
+        // The "adaptation_of_tunnels expects ..." checks below are not
+        // comprehensive. They only cover typical cases where a service unaware
+        // of unique adaptation_of_tunnels needs is used in an misguided or
+        // misconfigured attempt to analyze tunneled bytes. We can tighten this
+        // further, but that is difficult to get right without false alarms.
+
+        const auto adaptedReply = dynamic_cast<const HttpReply*>(answer->message.getRaw());
+
+        if (adaptedReply && filter_.method == Adaptation::methodReqmod) {
+            debugs(26, DBG_IMPORTANT, "ERROR: adaptation_of_tunnels expects a request in positive REQMOD responses" <<
+                   Debug::Extra << "adapted response status code: " << adaptedReply->sline.status());
+            static const auto d = MakeNamedErrorDetail("TUNNEL_MOD_SATISFACTION");
+            return d;
+        }
+
+        if (adaptedReply && adaptedReply->sline.status() != Http::scOkay) {
+            debugs(26, DBG_IMPORTANT, "ERROR: adaptation_of_tunnels expects an HTTP 200 (OK) status code in positive RESPMOD responses" <<
+                   Debug::Extra << "adapted response status code: " << adaptedReply->sline.status());
+            static const auto d = MakeNamedErrorDetail("TUNNEL_MOD_STATUS");
+            return d;
+        }
+
+        Assure(answer.message);
+        if (!answer->message->body_pipe) {
+            debugs(26, DBG_IMPORTANT, "ERROR: adaptation_of_tunnels expects an HTTP body in positive service responses");
+            static const auto d = MakeNamedErrorDetail("TUNNEL_MOD_BODY");
+            return d;
+        }
+
+        return nullptr;
+    }
+
+    case Adaptation::Answer::akBlock: {
+        static const auto d = MakeNamedErrorDetail("TUNNEL_MOD_BLOCK");
+        return d;
+    }
+
+    case Adaptation::Answer::akError: {
+        Assure(answer->final); // other errors were bypassed earlier above
+        static const auto d = MakeNamedErrorDetail("TUNNEL_MOD_FAILURE");
+        return d;
+    }
+    }
 }
 
 bool
@@ -539,6 +681,19 @@ TunnelAdaptationAccessCheck::abortOnBadInitiator()
 }
 
 void
+TunnelAdaptationAccessCheck::endHarshly(const ErrorDetail::Pointer &errDetail)
+{
+    debugs(26, 3, errDetail);
+    auto &tunnel = tunnel();
+    if (!tunnel.savedError) { // the first observed error is usually more important
+        const auto error = new ErrorState(ERR_CANNOT_FORWARD, Http::scServiceUnavailable, request.getRaw(), al);
+        error->detailError(errDetail);
+        tunnel().saveError(error);
+    }
+    sendAnswer(std::nullopt);
+}
+
+void
 TunnelAdaptationAccessCheck::noteAdaptationAclCheckDone(Adaptation::ServiceGroupPointer group)
 {
     if (abortOnBadInitiator())
@@ -547,13 +702,20 @@ TunnelAdaptationAccessCheck::noteAdaptationAclCheckDone(Adaptation::ServiceGroup
     if (!group)
         return sendAnswer(std::nullopt);
 
-    // XXX: setup body pipe if needed; see Client::startAdaptation()
-
     Assure(filter_.request);
     const auto virginHeader = filter_.reply ? filter_.reply : static_cast<Http::Message*>(filter_.request);
     const auto virginCause = filter_.reply ? filter_.request : nullptr;
+
+    Assure(!virginHeader->body_pipe);
+    virginHeader->body_pipe = new BodyPipe(this);
+    debugs(93, 6, "will pipe virgin bytes to " << virginHeader->body_pipe);
+    // TODO: Can we get rid of it by using stillProducing(this)?
+    Assure(!virginBodyDestination_);
+    virginBodyDestination_ = virginHeader->body_pipe;
+
     adaptationSource_ = initiateAdaptation(new Adaptation::Iterator(virginHeader, virginCause, filter_.al, group));
     Assure(initiated(adaptationSource_));
+    // and wait for noteAdaptationAnswer()
 }
 
 void
@@ -575,6 +737,81 @@ Adaptation::operator <<(std::ostream &os, const TunnelAdaptationAccessCheck::Ans
         os << "no-adaptation";
     return os;
 }
+
+#if XXX_USE_OR_DELETE
+/* TunnelBodyAdapter */
+
+TunnelBodyAdapter::TunnelBodyAdapter(const Adaptation::ServiceFilter &filter, const AsyncCallback<Answer> &callback):
+    AsyncJob("TunnelBodyAdapter"),
+    filter_(filter), // TODO: Find a better name
+    callback_(callback)
+{
+    // check whether we should be sending a body as well
+    // start body pipe to feed ICAP transaction if needed
+    assert(!virginBodyDestination_);
+    HttpReply *vrep = virginReply();
+    assert(!vrep->body_pipe);
+    int64_t size = 0;
+    if (vrep->expectingBody(cause->method, size) && size) {
+        virginBodyDestination_ = new BodyPipe(this);
+        vrep->body_pipe = virginBodyDestination_;
+        debugs(93, 6, "will send virgin reply body to " <<
+               virginBodyDestination_ << "; size: " << size);
+        if (size > 0)
+            virginBodyDestination_->setBodySize(size);
+    }
+
+    adaptationSource_ = initiateAdaptation(
+                            new Adaptation::Iterator(vrep, cause, fwd->al, group));
+    startedAdaptation = initiated(adaptationSource_);
+    Must(startedAdaptation);
+}
+
+void
+TunnelBodyAdapter::start()
+{
+    AsyncJob::start();
+    if (abortOnBadInitiator())
+        return;
+
+    if (!Adaptation::AccessCheck::Start(filter_, this))
+        sendAnswer(std::nullopt);
+}
+
+bool
+TunnelBodyAdapter::doneAll() const
+{
+    return !callback_;
+}
+
+void
+TunnelBodyAdapter::swanSong()
+{
+    // The call below works in all three possible swanSong() states:
+    // * We have sent an answer before: sendAnswer() does nothing.
+    // * Initiator gone/disinterested: sendAnswer() clears the callback.
+    // * Other: sendAnswer() imports initiator about our failure to compute an answer.
+    sendAnswer(Adaptation::Answer::Error(true));
+}
+
+void
+TunnelAdaptationAccessCheck::sendAnswer(const Answer &answer)
+{
+    if (!callback_)
+        return; // we have informed the tunnel already
+
+    callback_.answer() = answer;
+    ScheduleCallHere(callback_.release());
+}
+
+std::ostream &
+Adaptation::operator <<(std::ostream &os, const TunnelAdaptationAccessCheck::Answer &a)
+{
+    os << (a.success ? "success" : "error");
+    return os;
+}
+
+#endif // XXX_USE_OR_DELETE
 
 /* TunnelStateData */
 
@@ -1423,6 +1660,9 @@ TunnelStateData::startAdaptationAccessCheck()
     // likely incorrect fake scheme OR send a "whether Squid is bumping" signal
     // by selecting from `http` and `https` schemes.
     fakePutRequest->url.setScheme(AnyP::PROTO_HTTP);
+    // Make HttpRequest::expectingBody() true.
+    fakePutRequest->header.putStr(Http::HdrType::TRANSFER_ENCODING, "chunked");
+
 
     const HttpReply::Pointer fakeOkReply = new HttpReply;
     fakeOkReply->sline.set(Http::ProtocolVersion(), Http::scOkay);
@@ -1459,50 +1699,32 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
 {
     client.adaptationAccessWait.finish();
 
+    if (!answer) {
+        Assure(savedError); // TunnelAdaptationAccessCheck should set this before calling us
+        banRetries = "REQMOD failure";
+        retryOrBail(); // will bail, logging savedError
+        return;
+    }
+
+    client.adaptBytes = (*answer == AdaptBytes::on);
+
     // XXX: Comm::IsConnOpen(client.conn) may actually be false here. If it is,
     // we do not want copyClientBytes() to read, but may still have prefetched
     // bytes that we want to write to the server.
     Assure(Comm::IsConnOpen(client.conn));
 
-    if (!answer) {
-        debugs(26, 5, "no REQMOD");
-        copyClientBytes();
-        return;
-    }
-
-    if (answer->kind == Adaptation::Answer::akError && !answer->final) {
-        debugs(26, 5, "bypassing REQMOD");
-        // TODO: Remember and log the error we are bypassing here?
-        copyClientBytes();
-        return;
-    }
-
-    switch (answer->kind) {
-    case Adaptation::Answer::akForward:
-        if (const auto response = dynamic_cast<const HttpReply*>(answer->message.getRaw())) {
-            debugs(26, 3, "REQMOD reply is an HTTP response: " << response->sline.status());
-            static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_SATISFACTION");
-            endHarshly(d);
-            return;
-        }
-
-        copyClientBytes(); // XXX: We should be copying adapted bytes, not the virgin ones!
-        return;
-
-    case Adaptation::Answer::akBlock: {
-        static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_BLOCK");
-        endHarshly(d);
-        return;
-    }
-
-    case Adaptation::Answer::akError: {
-        static const auto d = MakeNamedErrorDetail("TUNNEL_REQMOD_FAILURE");
-        Assure(answer->final); // other errors were bypassed earlier above
-        endHarshly(d);
-        return;
-    }
-    }
+    copyClientBytes(); // in case writes were waiting for the adaptation layer
 }
+
+#if XXX_USE_OR_DELETE
+void
+TunnelStateData::startReqmodBodyAdaptation()
+{
+    const auto reqmodCallback = asyncCallback(26, 3, TunnelStateData::noteReqmodBodyAdaptationDone, this);
+    const auto reqmodJob = new TunnelBodyAdapter(this, client, server);
+    client.bodyAdaptationWait.start(reqmodJob, reqmodCallback);
+}
+#endif // XXX_USE_OR_DELETE
 
 void
 TunnelStateData::endHarshly(const ErrorDetail::Pointer &errDetail)
@@ -1565,7 +1787,10 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Ans
             return;
         }
 
-        copyServerBytes(); // XXX: We should be copying adapted bytes, not the virgin ones!
+        Assure(!answer->message->body_pipe);
+        debugs(26, DBG_IMPORTANT, "ERROR: adaptation_of_tunnels expects HTTP response body in 200 OK RESPMOD responses");
+        static const auto d = MakeNamedErrorDetail("TUNNEL_RESPMOD_NOBODY");
+        endHarshly(d);
         return;
     }
 
