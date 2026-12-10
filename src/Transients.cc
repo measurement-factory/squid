@@ -291,6 +291,7 @@ Transients::status(const StoreEntry &entry, Transients::EntryStatus &entryStatus
     entryStatus.waitingToBeFreed = anchor.waitingToBeFreed;
     entryStatus.hasUpdater = anchor.hasUpdater;
     entryStatus.writerUpdateApplied = anchor.writerUpdateApplied;
+    entryStatus.collapsedVaryCandidateApplied = anchor.collapsedVaryCandidateApplied;
 }
 
 void
@@ -314,6 +315,18 @@ Transients::updateStarted(const StoreEntry &entry)
     if (!anchor.hasUpdater) {
         map->setUpdater(xitTable.index, true);
         CollapsedForwarding::Broadcast(entry);
+    }
+}
+
+void
+Transients::applyCollapsedVaryCandidate(const MemObject::XitTable &xitTable)
+{
+    Assure(xitTable.io == Store::ioWriting);
+    const auto &anchor = map->writeableEntry(xitTable.index);
+    Assure(xitTable.index >= 0);
+    if (!anchor.collapsedVaryCandidateApplied) {
+        map->setCollapsedVaryCandidateApplied(xitTable.index);
+        CollapsedForwarding::Broadcast(xitTable.index, false);
     }
 }
 

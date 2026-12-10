@@ -137,6 +137,8 @@ public:
     /// marks the shared transients entry with the "has updater" status
     void updateStarted(const StoreEntry &e);
 
+    void applyCollapsedVaryCandidate(MemObject::XitTable &xitTable);
+
     /// whether there are any SMP-aware storages
     static bool SmpAware();
 

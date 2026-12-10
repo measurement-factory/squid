@@ -736,7 +736,7 @@ Store::Controller::allowCollapsing(StoreEntry *e, const RequestFlags &reqFlags,
 {
     // TODO: Avoid key scope changes here by either dropping neighbors_do_private_keys
     // support or teaching storeCreateEntry() to respect the refresh flag.
-    const KeyScope keyScope = reqFlags.refresh ? ksRevalidation : ksDefault;
+    const KeyScope keyScope = reqFlags.refresh ? ksRevalidation : ksCollapsedVaryCandidate;
     // set the flag now so that it gets copied into the Transients entry
     e->setCollapsingRequirement(true);
     if (e->makePublicWith(keyScope)) { // this is needed for both local and SMP collapsing
@@ -810,6 +810,14 @@ Store::Controller::syncCollapsed(const sfileno xitIndex)
         return; // readers can only change our waitingToBeFreed flag
 
     assert(transients->isReader(*collapsed));
+
+    if (entryStatus.collapsedVaryCandidateApplied) {
+        Assure(collapsed->publicKeyScope() == ksCollapsedVaryCandidateEqual);
+        transientsDisconnect(*collapsed);
+        const auto key = collapsed->calcPublicKey(ksDefault);
+        collapsed->forcePublicKey(key);
+        transients->monitorIo(collapsed, key, Store::ioReading);
+    }
 
     if (collapsed->mem_obj->xitTable.isCollapsedSlave()) {
         if (!entryStatus.hasUpdater) {
@@ -953,6 +961,13 @@ Store::Controller::updateStarted(const StoreEntry &e)
 {
     if (e.hasTransients())
         transients->updateStarted(e);
+}
+
+void
+Store::Controller::applyCollapsedVaryCandidate(MemObject::XitTable &xitTable)
+{
+    if (transients)
+        transients->applyCollapsedVaryCandidate(xitTable);
 }
 
 bool

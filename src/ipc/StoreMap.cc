@@ -81,6 +81,14 @@ Ipc::StoreMap::updateApplied(const sfileno fileno)
     inode.writerUpdateApplied = true;
 }
 
+void
+Ipc::StoreMap::setCollapsedVaryCandidateApplied(const sfileno fileno)
+{
+    Anchor &inode = anchorAt(fileno);
+    Assure(inode.writing() || inode.reading());
+    inode.collapsedVaryCandidateApplied = true;
+}
+
 int
 Ipc::StoreMap::compareVersions(const sfileno fileno, time_t newVersion) const
 {
@@ -1126,6 +1134,7 @@ Ipc::StoreMapAnchor::rewind()
     writerHalted = false;
     hasUpdater = false;
     writerUpdateApplied = false;
+    collapsedVaryCandidateApplied = false;
     // but keep the lock
 }
 
