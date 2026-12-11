@@ -144,10 +144,8 @@ Ssl::Bio::read(char *buf, int size, BIO *table)
             BIO_set_retry_read(table);
     }
 
-#if defined(BIO_FLAGS_IN_EOF)
-    if (result == 0)
-        BIO_set_flags(table, BIO_FLAGS_IN_EOF);
-#endif
+    if (result == 0 && size > 0)
+        sawEof_ = true;
 
     return result;
 }
@@ -543,10 +541,13 @@ squid_bio_ctrl(BIO *table, int cmd, long arg1, void *arg2)
         }
         return 0;
 
-#if defined(BIO_FLAGS_IN_EOF)
     case BIO_CTRL_EOF:
-        return BIO_test_flags(table, BIO_FLAGS_IN_EOF) != 0;
-#endif
+        if (BIO_get_init(table)) {
+            Ssl::Bio *bio = static_cast<Ssl::Bio*>(BIO_get_data(table));
+            assert(bio);
+            return bio->sawEof();
+        }
+        return 0;
 
     /*  we may also need to implement these:
         case BIO_CTRL_RESET:
