@@ -48,6 +48,9 @@ public:
 
     int fd() const { return fd_; } ///< The SSL socket descriptor
 
+    /// whether read() has reached the end of the socket input
+    bool sawEof() const { return sawEof_; }
+
     /// Called by linked SSL connection whenever state changes, an alert
     /// appears, or an error occurs. See SSL_set_info_callback().
     virtual void stateChanged(const SSL *ssl, int where, int ret);
@@ -62,6 +65,9 @@ public:
 protected:
     const int fd_; ///< the SSL socket we are reading and writing
     SBuf rbuf;  ///< Used to buffer input data.
+
+private:
+    bool sawEof_ = false; ///< sawEof() result
 };
 
 /// BIO node to handle socket IO for squid client side

@@ -144,6 +144,9 @@ Ssl::Bio::read(char *buf, int size, BIO *table)
             BIO_set_retry_read(table);
     }
 
+    if (result == 0 && size > 0)
+        sawEof_ = true;
+
     return result;
 }
 
@@ -535,6 +538,14 @@ squid_bio_ctrl(BIO *table, int cmd, long arg1, void *arg2)
             assert(bio);
             bio->flush(table);
             return 1;
+        }
+        return 0;
+
+    case BIO_CTRL_EOF:
+        if (BIO_get_init(table)) {
+            Ssl::Bio *bio = static_cast<Ssl::Bio*>(BIO_get_data(table));
+            assert(bio);
+            return bio->sawEof();
         }
         return 0;
 
