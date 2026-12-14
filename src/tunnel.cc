@@ -171,58 +171,6 @@ private:
     BodyPipe::Pointer adaptedBodySource_; ///< from the adaptation service to the tunnel
 };
 
-#if XXX_USE_OR_DELETE
-/// Manages an asynchronous communication with adaptation service(s) selected by
-/// TunnelAdaptationAccessCheck:
-/// * Uses BodyProducer API to send virgin tunneled bytes read from an
-///   TunnelStateData::Connection object called `source_`.
-/// * Uses BodyConsumer API to receives adapted bytes to be written into an
-///   TunnelStateData::Connection object called `destination_`.
-class TunnelBodyAdapter: public BodyProducer, public BodyConsumer
-{
-    CBDATA_CHILD(TunnelBodyAdapter);
-
-public:
-    /// XXX
-    class Answer { public: bool success = false }; // XXX: Format.
-
-    TunnelBodyAdapter(const Adaptation::ServiceFilter &, const AsyncCallback<Answer> &);
-
-private:
-    /// Stop if our initiator is gone or is no longer interested in our results.
-    /// Asynchronous callback methods use this check to terminate this job when
-    /// it is no longer needed.
-    /// \retval true indicates that the job is stopping; the callback should just exit
-    bool abortOnBadInitiator();
-
-    /// Inform our initiator about the final adaptation outcome.
-    void sendAnswer(const Answer &);
-
-    /* AsyncJob API */
-    void start() override;
-    bool doneAll() const override;
-    void swanSong() override;
-
-    /* BodyProducer API */
-    void noteMoreBodySpaceAvailable(RefCount<BodyPipe>) override { Assure(!"XXX: implement me"); }
-    void noteBodyConsumerAborted(RefCount<BodyPipe>) override { Assure(!"XXX: implement me"); }
-
-    /* BodyConsumer API */
-    void noteMoreBodyDataAvailable(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
-    void noteBodyProductionEnded(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
-    void noteBodyProducerAborted(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
-
-private:
-    Adaptation::ServiceFilter filter_; ///< adaptation service search parameters
-    AsyncCallback<Answer> callback_; ///< answer destination
-
-    /// primary adaptation decision maker and adaptation task handler
-    /// XXX: Use or delete CbcPointer<Adaptation::Initiate> adaptationSource_;
-};
-
-static std::ostream &operator <<(std::ostream &, const TunnelBodyAdapter::Answer &);
-#endif // XXX_USE_OR_DELETE
-
 #endif /* USE_ADAPTATION */
 
 /**
@@ -765,81 +713,6 @@ operator <<(std::ostream &os, const TunnelAdaptationAnswer &a)
         os << "no-adaptation";
     return os;
 }
-
-#if XXX_USE_OR_DELETE
-/* TunnelBodyAdapter */
-
-TunnelBodyAdapter::TunnelBodyAdapter(const Adaptation::ServiceFilter &filter, const AsyncCallback<Answer> &callback):
-    AsyncJob("TunnelBodyAdapter"),
-    filter_(filter), // TODO: Find a better name
-    callback_(callback)
-{
-    // check whether we should be sending a body as well
-    // start body pipe to feed ICAP transaction if needed
-    assert(!virginBodyDestination_);
-    HttpReply *vrep = virginReply();
-    assert(!vrep->body_pipe);
-    int64_t size = 0;
-    if (vrep->expectingBody(cause->method, size) && size) {
-        virginBodyDestination_ = new BodyPipe(this);
-        vrep->body_pipe = virginBodyDestination_;
-        debugs(93, 6, "will send virgin reply body to " <<
-               virginBodyDestination_ << "; size: " << size);
-        if (size > 0)
-            virginBodyDestination_->setBodySize(size);
-    }
-
-    adaptationSource_ = initiateAdaptation(
-                            new Adaptation::Iterator(vrep, cause, fwd->al, group));
-    startedAdaptation = initiated(adaptationSource_);
-    Must(startedAdaptation);
-}
-
-void
-TunnelBodyAdapter::start()
-{
-    AsyncJob::start();
-    if (abortOnBadInitiator())
-        return;
-
-    if (!Adaptation::AccessCheck::Start(filter_, this))
-        sendAnswer(Answer::Bypass());
-}
-
-bool
-TunnelBodyAdapter::doneAll() const
-{
-    return !callback_;
-}
-
-void
-TunnelBodyAdapter::swanSong()
-{
-    // The call below works in all three possible swanSong() states:
-    // * We have sent an answer before: sendAnswer() does nothing.
-    // * Initiator gone/disinterested: sendAnswer() clears the callback.
-    // * Other: sendAnswer() imports initiator about our failure to compute an answer.
-    sendAnswer(Adaptation::Answer::Error(true));
-}
-
-void
-TunnelAdaptationAccessCheck::sendAnswer(const Answer &answer)
-{
-    if (!callback_)
-        return; // we have informed the tunnel already
-
-    callback_.answer() = answer;
-    ScheduleCallHere(callback_.release());
-}
-
-std::ostream &
-Adaptation::operator <<(std::ostream &os, const TunnelAdaptationAccessCheck::Answer &a)
-{
-    os << (a.success ? "success" : "error");
-    return os;
-}
-
-#endif // XXX_USE_OR_DELETE
 
 /* TunnelStateData */
 
@@ -1743,16 +1616,6 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
 
     copyClientBytes(); // in case writes were waiting for the adaptation layer
 }
-
-#if XXX_USE_OR_DELETE
-void
-TunnelStateData::startReqmodBodyAdaptation()
-{
-    const auto reqmodCallback = asyncCallback(26, 3, TunnelStateData::noteReqmodBodyAdaptationDone, this);
-    const auto reqmodJob = new TunnelBodyAdapter(this, client, server);
-    client.bodyAdaptationWait.start(reqmodJob, reqmodCallback);
-}
-#endif // XXX_USE_OR_DELETE
 
 void
 TunnelStateData::endHarshly(const ErrorDetail::Pointer &errDetail)
