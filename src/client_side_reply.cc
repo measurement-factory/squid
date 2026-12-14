@@ -1579,7 +1579,18 @@ clientReplyContext::identifyStoreObject()
     // the opposite condition, but the condition itself should be adjusted
     // (e.g., to honor flags.noCache in cache manager requests).
     if (!r->flags.noCache || r->flags.internal) {
-        const auto e = storeGetPublicByRequest(r);
+        auto e = storeGetPublicByRequest(r);
+
+        if (!e && Config.onoff.collapsed_forwarding && http->request->vary_headers.isEmpty()) {
+            e = storeGetPublicByRequest(http->request, ksCollapsedVaryCandidate);
+            if (e && e->hittingRequiresCollapsing() && !startCollapsingOn(*e, true)) {
+                debugs(85, 3, "prohibited CF MISS " << *e);
+                forgetHit();
+                http->updateLoggingTags(LOG_TCP_MISS);
+                doGetMoreData();
+                return;
+            }
+        }
         identifyFoundObject(e, storeLookupString(bool(e)));
     } else {
         // "external" no-cache requests skip Store lookups
@@ -1652,14 +1663,6 @@ clientReplyContext::identifyFoundObject(StoreEntry *newEntry, const char *detail
         debugs(85, 3, "no-cache REFRESH MISS " << *e);
         forgetHit();
         http->updateLoggingTags(LOG_TCP_CLIENT_REFRESH_MISS);
-        doGetMoreData();
-        return;
-    }
-
-    if (e->hittingRequiresCollapsing() && !startCollapsingOn(*e, false)) {
-        debugs(85, 3, "prohibited CF MISS " << *e);
-        forgetHit();
-        http->updateLoggingTags(LOG_TCP_MISS);
         doGetMoreData();
         return;
     }

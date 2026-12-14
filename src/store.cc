@@ -521,17 +521,13 @@ StoreEntry::doAbandon(const char *context)
 StoreEntry *
 storeGetPublic(const char *uri, const HttpRequestMethod& method)
 {
-    auto entry = Store::Root().find(storeKeyPublic(uri, method));
-    return entry ? entry : Store::Root().find(storeKeyPublic(uri, method, KeyScope::ksCollapsedVaryCandidate));
+    return Store::Root().find(storeKeyPublic(uri, method));
 }
 
 StoreEntry *
 storeGetPublicByRequestMethod(HttpRequest * req, const HttpRequestMethod& method, const KeyScope keyScope)
 {
-    if (auto entry = Store::Root().find(storeKeyPublicByRequestMethod(req, method, keyScope)))
-        return entry;
-
-    return (keyScope == ksDefault) ? Store::Root().find(storeKeyPublicByRequestMethod(req, method, KeyScope::ksCollapsedVaryCandidate)) : nullptr;
+    return Store::Root().find(storeKeyPublicByRequestMethod(req, method, keyScope));
 }
 
 StoreEntry *
