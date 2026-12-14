@@ -26,6 +26,7 @@
 #include "comm/ConnOpener.h"
 #include "comm/Read.h"
 #include "comm/Write.h"
+#include "error/Detail.h"
 #include "errorpage.h"
 #include "fd.h"
 #include "fde.h"
@@ -83,6 +84,36 @@ inline bool operator !(const OnOff value) { return value == OnOff::off; }
 #endif /* SQUID_SRC_BASE_ONOFF_H */
 
 #if USE_ADAPTATION
+
+/// TunnelAdaptationAccessCheck result.
+class TunnelAdaptationAnswer
+{
+public:
+    static TunnelAdaptationAnswer Bypass() { return TunnelAdaptationAnswer(); }
+
+    /// No tunneled bytes adaptation requested in our direction.
+    TunnelAdaptationAnswer() = default;
+
+    /// Terminate the tunnel.
+    explicit TunnelAdaptationAnswer(const CbcPointer<ErrorState> &anError): error(anError) {}
+
+    /// Adaptation of bytes tunneled in our direction is in progress.
+    explicit TunnelAdaptationAnswer(const Http::MessagePointer &m): adaptedMessage(m) {}
+
+    ~TunnelAdaptationAnswer(); ///< deletes error if it is still set
+
+    /// A tunnel-terminating problem (if any).
+    /// Answer recipients must clear the error member in order to keep its info.
+    /// XXX: We should refcount ErrorState instead of cbdata-protecting it.
+    /// \sa Security::EncryptorAnswer
+    CbcPointer<ErrorState> error; ///< problem details (nil on success)
+
+    /// A being-adapted message. Nil when no adaptation is going in.
+    Http::MessagePointer adaptedMessage;
+};
+
+static std::ostream &operator <<(std::ostream &, const TunnelAdaptationAnswer &);
+
 /// Manages an asynchronous adaptation_access check for adapting bytes read from
 /// a TunnelStateData::Connection object
 class TunnelAdaptationAccessCheck: public Adaptation::Initiator, public BodyProducer, public BodyConsumer
@@ -91,8 +122,7 @@ class TunnelAdaptationAccessCheck: public Adaptation::Initiator, public BodyProd
 
 public:
     /// Whether TunnelStateData should pipe bytes read at our vectoring point to us.
-    using AdaptBytes = OnOff;
-    using Answer = AdaptBytes;
+    using Answer = TunnelAdaptationAnswer;
 
     TunnelAdaptationAccessCheck(const Adaptation::ServiceFilter &, const AsyncCallback<Answer> &);
 
@@ -103,8 +133,14 @@ private:
     /// \retval true indicates that the job is stopping; the callback should just exit
     bool abortOnBadInitiator();
 
+    /// call sendAnswer() with an error containing the given detail
+    void endHarshly(const ErrorDetail::Pointer &);
+
     /// Inform our initiator about the chosen adaptation path.
     void sendAnswer(const Answer &);
+
+    /// noteAdaptationAnswer() helper that deals with answers having true `final` flag
+    ErrorDetail::Pointer grokFinalAnswer(const Adaptation::Answer &);
 
     /* AsyncJob API */
     void start() override;
@@ -134,9 +170,6 @@ private:
     BodyPipe::Pointer virginBodyDestination_; ///< from the tunnel to the adaptation service
     BodyPipe::Pointer adaptedBodySource_; ///< from the adaptation service to the tunnel
 };
-
-/// reports TunnelAdaptationAccessCheck callback argument (for debugging)
-static std::ostream &operator <<(std::ostream &, const TunnelAdaptationAccessCheck::Answer &);
 
 #if XXX_USE_OR_DELETE
 /// Manages an asynchronous communication with adaptation service(s) selected by
@@ -192,6 +225,45 @@ static std::ostream &operator <<(std::ostream &, const TunnelBodyAdapter::Answer
 
 #endif /* USE_ADAPTATION */
 
+/// Manages post-CONNECT communication with either a client or a server.
+/// Owns either the client-to-Squid or the Squid-to-server connection.
+class TunnelSide: public AsyncJob
+{
+public:
+    explicit TunnelSide(const char *aSideName);
+
+private:
+    /* AsyncJob API */
+    void start() override;
+    void swanSong() override;
+    bool doneAll() const override;
+
+    /// XXX: describe
+    void read();
+
+    /// tell Comm to write everything we can
+    void write();
+    /// called by Comm after our write() completes
+    void noteWriteDone(const CommIoCbParams &);
+    /// called by Comm if our socket is getting closed
+    void noteCommClosed(const CommCloseCbParams &);
+
+    /// the registered close handler for the connection
+    AsyncCall::Pointer closer;
+
+    /// The role of the agent we are communicating with.
+    /// This string literal is only used for debugging.
+    const char * const side;
+
+    // XXX: These data members duplicate TunnelStateData::Connection
+    bool dirty = false; ///< XXX: describe
+    AsyncCall::Pointer writer; ///< XXX: describe
+    Comm::ConnectionPointer conn; ///< from-client or to-server TCP connection
+
+    BodyPipe::Pointer bytesSource; ///< where to get bytes to write to our socket
+    BodyPipe::Pointer bytesDestination; ///< where to put bytes read from our socket
+};
+
 /**
  * TunnelStateData is the state engine performing the tasks for
  * setup of a TCP tunnel from an existing open client FD to a server
@@ -214,12 +286,6 @@ public:
     ~TunnelStateData() override;
     TunnelStateData(const TunnelStateData &); // do not implement
     TunnelStateData &operator =(const TunnelStateData &); // do not implement
-
-    class Connection;
-    static void ReadClient(const Comm::ConnectionPointer &, char *buf, size_t len, Comm::Flag errcode, int xerrno, void *data);
-    static void ReadServer(const Comm::ConnectionPointer &, char *buf, size_t len, Comm::Flag errcode, int xerrno, void *data);
-    static void WriteClientDone(const Comm::ConnectionPointer &, char *buf, size_t len, Comm::Flag flag, int xerrno, void *data);
-    static void WriteServerDone(const Comm::ConnectionPointer &, char *buf, size_t len, Comm::Flag flag, int xerrno, void *data);
 
     bool noConnections() const;
     /// closes both client and server connections
@@ -264,22 +330,33 @@ public:
     /// Names a boolean Connection::closeSilently() parameter value.
     using ResetWhenClosing = OnOff;
 
+    /// A TunnelSide handler that hides complexities of communicating with an
+    /// AsyncJob from higher-level TunnelStateData code that manages both sides.
     class Connection
     {
 
     public:
-        explicit Connection(const char *aSide);
+        Connection(const char *aSideName, TunnelStateData *anOwner);
         ~Connection();
 
         /// initiates Comm::Connection ownership, including closure monitoring
         template <typename Method>
         void initConnection(const Comm::ConnectionPointer &aConn, Method method, const char *name, TunnelStateData *tunnelState);
 
+        /// whether our connection is open and being serviced by a TunnelSide job
+        bool active() const;
+
+        /// XXX: describe; starts Side job, starting sideWait.
+        void start();
+
         /// Closes an open connection, via comm_remove_close_handler() if requested.
         /// Does not inform a connection closure callback given to initConnection().
         /// Does nothing if the connection is already closed.
         /// \prec !writer
         void closeSilently(ResetWhenClosing);
+
+        /// XXX: document
+        void finishGracefully();
 
         /// whether all previously buffered bytes have been consumed and no new
         /// bytes can be read/buffered
@@ -305,13 +382,16 @@ public:
         int debugLevelForError(int const xerrno) const;
 
         void dataSent (size_t amount);
-        /// writes 'b' buffer, setting the 'writer' member to 'callback'.
-        void write(const char *b, int size, AsyncCall::Pointer &callback, FREE * free_func);
+
+        /// writes buffered bytes to the other Connection
+        void write(Connection &to);
+
         int len;
 
-        /// The role of the agent we are communicating with.
-        /// This string literal is only used for debugging.
-        const char * const side;
+        const char * const side; ///< \copydoc TunnelSide::side
+
+        /// The tunnel object we belong to. Never nil.
+        TunnelStateData *owner;
 
         char *buf;
         AsyncCall::Pointer writer; ///< pending Comm::Write callback
@@ -325,6 +405,7 @@ public:
         bool receivedEof = false; ///< whether read() has returned zero bytes
         bool sentEof = false; ///< whether we shutdown(2) the connection for writing
 
+        // XXX: Duplicates owner.
         // XXX: make these an AsyncCall when event API can handle them
         TunnelStateData *readPending;
         EVH *readPendingFunc;
@@ -347,6 +428,9 @@ public:
     private:
         /// the registered close handler for the connection
         AsyncCall::Pointer closer;
+
+        /// waits for the end of communication with our side of the tunnel
+        JobWait<TunnelSide> sideWait;
     };
 
     Connection client, server;
@@ -385,7 +469,7 @@ public:
     /// Measures time spent on selecting and communicating with peers.
     PeeringActivityTimer peeringTimer;
 
-    void copyRead(Connection &from, Connection &to, IOCB *completion);
+    void copyRead(Connection &from, Connection &to);
 
     /// continue to set up connection to a peer, going async for SSL peers
     void connectToPeer(const Comm::ConnectionPointer &);
@@ -473,7 +557,6 @@ public:
 #endif /* USE_ADAPTATION */
 
     bool keepGoingAfterRead(size_t len, Comm::Flag errcode, int xerrno, Connection &from, Connection &to);
-    void copy(size_t len, Connection &from, Connection &to, IOCB *);
     void readServer(char *buf, size_t len, Comm::Flag errcode, int xerrno);
     void readClient(char *buf, size_t len, Comm::Flag errcode, int xerrno);
     void writeClientDone(char *buf, size_t len, Comm::Flag flag, int xerrno);
@@ -551,7 +634,7 @@ TunnelAdaptationAccessCheck::start()
         return;
 
     if (!Adaptation::AccessCheck::Start(filter_, this))
-        sendAnswer(AdaptBytes::off);
+        sendAnswer(Answer::Bypass());
 }
 
 bool
@@ -597,30 +680,26 @@ TunnelAdaptationAccessCheck::noteAdaptationAnswer(const Adaptation::Answer &answ
         return;
     }
 
-    if (answer->kind == Adaptation::Answer::akError && !answer->final) {
+    if (answer.kind == Adaptation::Answer::akError && !answer.final) {
         debugs(26, 5, "bypassing REQMOD error");
         // TODO: Remember and log the error we are bypassing here?
-        sendAnswer(AdaptBytes::off);
+        sendAnswer(Answer::Bypass());
         return;
     }
 
     if (const auto errorDetail = grokFinalAnswer(answer))
         return endHarshly(errorDetail);
 
-    // subscribe to receive adapted body
+    // tell the opposite TunnelSide where to get bytes for writing to its socket
     Assure(answer.message);
-    Assure(answer.message->body_pipe);
-    adaptedBodySource_ = answer.message->body_pipe;
-    const auto didSetConsumer = adaptedBodySource_->setConsumerIfNotLate(this);
-    // assume that adaptation does not auto-consume on failures
-    Assure(didSetConsumer);
-    sendAnswer(AdaptBytes::on);
+    Assure(answer.message->body_pipe); 
+    sendAnswer(Answer(answer.message));
 }
 
 ErrorDetail::Pointer
 TunnelAdaptationAccessCheck::grokFinalAnswer(const Adaptation::Answer &answer)
 {
-    switch (answer->kind) {
+    switch (answer.kind) {
     case Adaptation::Answer::akForward: {
         // The "adaptation_of_tunnels expects ..." checks below are not
         // comprehensive. They only cover typical cases where a service unaware
@@ -628,7 +707,7 @@ TunnelAdaptationAccessCheck::grokFinalAnswer(const Adaptation::Answer &answer)
         // misconfigured attempt to analyze tunneled bytes. We can tighten this
         // further, but that is difficult to get right without false alarms.
 
-        const auto adaptedReply = dynamic_cast<const HttpReply*>(answer->message.getRaw());
+        const auto adaptedReply = dynamic_cast<const HttpReply*>(answer.message.getRaw());
 
         if (adaptedReply && filter_.method == Adaptation::methodReqmod) {
             debugs(26, DBG_IMPORTANT, "ERROR: adaptation_of_tunnels expects a request in positive REQMOD responses" <<
@@ -645,7 +724,7 @@ TunnelAdaptationAccessCheck::grokFinalAnswer(const Adaptation::Answer &answer)
         }
 
         Assure(answer.message);
-        if (!answer->message->body_pipe) {
+        if (!answer.message->body_pipe) {
             debugs(26, DBG_IMPORTANT, "ERROR: adaptation_of_tunnels expects an HTTP body in positive service responses");
             static const auto d = MakeNamedErrorDetail("TUNNEL_MOD_BODY");
             return d;
@@ -660,7 +739,7 @@ TunnelAdaptationAccessCheck::grokFinalAnswer(const Adaptation::Answer &answer)
     }
 
     case Adaptation::Answer::akError: {
-        Assure(answer->final); // other errors were bypassed earlier above
+        Assure(answer.final); // other errors were bypassed earlier above
         static const auto d = MakeNamedErrorDetail("TUNNEL_MOD_FAILURE");
         return d;
     }
@@ -684,13 +763,10 @@ void
 TunnelAdaptationAccessCheck::endHarshly(const ErrorDetail::Pointer &errDetail)
 {
     debugs(26, 3, errDetail);
-    auto &tunnel = tunnel();
-    if (!tunnel.savedError) { // the first observed error is usually more important
-        const auto error = new ErrorState(ERR_CANNOT_FORWARD, Http::scServiceUnavailable, request.getRaw(), al);
-        error->detailError(errDetail);
-        tunnel().saveError(error);
-    }
-    sendAnswer(std::nullopt);
+    // TODO: To simplify, Add CbcPointer::Make(), like RefCount::Make().
+    CbcPointer<ErrorState> error(new ErrorState(ERR_CANNOT_FORWARD, Http::scServiceUnavailable, filter_.request, filter_.al));
+    error->detailError(errDetail);
+    sendAnswer(Answer(error));
 }
 
 void
@@ -700,7 +776,7 @@ TunnelAdaptationAccessCheck::noteAdaptationAclCheckDone(Adaptation::ServiceGroup
         return;
 
     if (!group)
-        return sendAnswer(std::nullopt);
+        return sendAnswer(Answer::Bypass());
 
     Assure(filter_.request);
     const auto virginHeader = filter_.reply ? filter_.reply : static_cast<Http::Message*>(filter_.request);
@@ -729,10 +805,12 @@ TunnelAdaptationAccessCheck::sendAnswer(const Answer &answer)
 }
 
 std::ostream &
-Adaptation::operator <<(std::ostream &os, const TunnelAdaptationAccessCheck::Answer &a)
+operator <<(std::ostream &os, const TunnelAdaptationAnswer &a)
 {
-    if (a)
-        os << *a;
+    if (a.error.set())
+        os << a.error;
+    else if (a.adaptedMessage)
+        os << "adapt-via-" << a.adaptedMessage->body_pipe;
     else
         os << "no-adaptation";
     return os;
@@ -775,7 +853,7 @@ TunnelBodyAdapter::start()
         return;
 
     if (!Adaptation::AccessCheck::Start(filter_, this))
-        sendAnswer(std::nullopt);
+        sendAnswer(Answer::Bypass());
 }
 
 bool
@@ -855,38 +933,16 @@ TunnelStateData::clientClosed()
 void
 TunnelStateData::finishWritingAndDelete(Connection &remainingConnection)
 {
-    if (noConnections())
-        return deleteThis();
-
-    // XXX: The code below should precede the noConnections() check above. When
-    // there is no writer, we should trigger an immediate noConnections()
-    // outcome instead of waiting for an asynchronous call to our own closure
-    // callback (that will call this method again). We should not move this code
-    // until a noConnections() outcome guarantees a nil writer because such a
-    // move will unnecessary delay deleteThis().
-
-    if (remainingConnection.writer) {
-        debugs(26, 5, "waiting to finish writing to " << remainingConnection);
-        // the write completion callback must close its remainingConnection
-        // after noticing that the other connection is gone
+    if (remainingConnection.active()) {
+        debugs(26, 5, "waiting to finish " << remainingConnection);
+        remainingConnection.finishGracefully();
+        // Wait for the job end notification (XXX: Name that method here!) to
+        // notify us, triggering another 
         return;
     }
 
-    // XXX: Stop abusing connection closure callback for terminating tunneling
-    // in cases like this, where our code knows that tunneling must end. The
-    // closure callback should be dedicated to handling rare connection closures
-    // originated _outside_ of TunnelStateData (e.g., during shutdown). In all
-    // other cases, our own close()-calling code must detail the
-    // closure-triggering error (if any) _and_ clear all callbacks: Our code
-    // does not need to be (asynchronously) notified of the closure that it
-    // itself has initiated! Until that (significant) refactoring,
-    // serverClosed() and clientClosed() callbacks will continue to mishandle
-    // those rare closures as regular ones, and access.log records will continue
-    // to lack some tunneling error indicators/details.
-    //
-    // This asynchronous close() leads to another finishWritingAndDelete() call
-    // but with true noConnections() that finally triggers deleteThis().
-    remainingConnection.conn->close();
+    Assure(noConnections());
+    deleteThis();
 }
 
 /// destroys the tunnel (after performing potentially-throwing cleanup)
@@ -915,8 +971,8 @@ guaranteedRequest(const ClientHttpRequest * const cr)
 }
 
 TunnelStateData::TunnelStateData(ClientHttpRequest *clientRequest) :
-    client("client"),
-    server("server"),
+    client("client", this),
+    server("server", this),
     startTime(squid_curtime),
     destinations(new ResolvedPeers()),
     destinationsFound(false),
@@ -958,9 +1014,47 @@ TunnelStateData::~TunnelStateData()
     delete savedError;
 }
 
-TunnelStateData::Connection::Connection(const char * const aSide):
+/* TunnelSide */
+
+TunnelSide::TunnelSide(const char * const aName):
+    AsyncJob("TunnelSide"),
+    side(aName)
+{
+}
+
+void
+TunnelSide::write()
+{
+    MemBuf buf;
+    if (!bytesSource->getMoreData(buf))
+        return; // nothing to do
+
+    dirty = true;
+    using Dialer = CommCbMemFunT<TunnelSide, CommIoCbParams>;
+    writer = JobCallback(26, 5, Dialer, this, TunnelSide::noteWriteDone);
+    Comm::Write(conn, &buf, writer);
+}
+
+void
+TunnelSide::noteWriteDone(const CommIoCbParams &io)
+{
+    Assure(writer);
+    writer = nullptr;
+
+    if (io.flag == Comm::ERR_CLOSING)
+        return;
+
+    Assure(!"implement me");
+    // if (size_ptr)
+    //     *size_ptr += amount;
+}
+
+/* TunnelStateData::Connection */
+
+TunnelStateData::Connection::Connection(const char * const aSide, TunnelStateData * const anOwner):
     len(0),
     side(aSide),
+    owner(anOwner), // warning: points to a being-constructed object
     buf(static_cast<char *>(xmalloc(SQUID_TCP_SO_RCVBUF))),
     size_ptr(nullptr),
     delayedLoops(0),
@@ -1003,7 +1097,7 @@ TunnelStateData::checkRetry()
 void
 TunnelStateData::retryOrBail(const char *context)
 {
-    assert(!server.conn);
+    Assure(!server.active());
 
     const auto *bailDescription = checkRetry();
     if (!bailDescription) {
@@ -1119,16 +1213,6 @@ TunnelStateData::Connection::debugLevelForError(int const xerrno) const
 
 /* Read from server side and queue it for writing to the client */
 void
-TunnelStateData::ReadServer(const Comm::ConnectionPointer &c, char *buf, size_t len, Comm::Flag errcode, int xerrno, void *data)
-{
-    TunnelStateData *tunnelState = (TunnelStateData *)data;
-    assert(cbdataReferenceValid(tunnelState));
-    debugs(26, 3, c);
-
-    tunnelState->readServer(buf, len, errcode, xerrno);
-}
-
-void
 TunnelStateData::readServer(char *, size_t len, Comm::Flag errcode, int xerrno)
 {
     debugs(26, 3, server << ", read " << len << " bytes, err=" << errcode);
@@ -1153,7 +1237,7 @@ TunnelStateData::readServer(char *, size_t len, Comm::Flag errcode, int xerrno)
     }
 
     if (keepGoingAfterRead(len, errcode, xerrno, server, client))
-        copy(len, server, client, WriteClientDone);
+        client.write(server);
 }
 
 void
@@ -1184,15 +1268,6 @@ TunnelStateData::Connection::error(int const xerrno)
 
 /* Read from client side and queue it for writing to the server */
 void
-TunnelStateData::ReadClient(const Comm::ConnectionPointer &, char *buf, size_t len, Comm::Flag errcode, int xerrno, void *data)
-{
-    TunnelStateData *tunnelState = (TunnelStateData *)data;
-    assert (cbdataReferenceValid (tunnelState));
-
-    tunnelState->readClient(buf, len, errcode, xerrno);
-}
-
-void
 TunnelStateData::readClient(char *, size_t len, Comm::Flag errcode, int xerrno)
 {
     debugs(26, 3, client << ", read " << len << " bytes, err=" << errcode);
@@ -1215,7 +1290,7 @@ TunnelStateData::readClient(char *, size_t len, Comm::Flag errcode, int xerrno)
     }
 
     if (keepGoingAfterRead(len, errcode, xerrno, client, server))
-        copy(len, client, server, WriteServerDone);
+        server.write(client);
 }
 
 /// Updates state after reading from client or server.
@@ -1274,29 +1349,11 @@ TunnelStateData::keepGoingAfterRead(size_t len, Comm::Flag errcode, int xerrno, 
     return true;
 }
 
-void
-TunnelStateData::copy(size_t len, Connection &from, Connection &to, IOCB *completion)
-{
-    debugs(26, 3, "Schedule Write");
-    AsyncCall::Pointer call = commCbCall(5,5, "TunnelBlindCopyWriteHandler",
-                                         CommIoCbPtrFun(completion, this));
-    to.write(from.buf, len, call, nullptr);
-}
-
 /* Writes data from the client buffer to the server side */
-void
-TunnelStateData::WriteServerDone(const Comm::ConnectionPointer &, char *buf, size_t len, Comm::Flag flag, int xerrno, void *data)
-{
-    TunnelStateData *tunnelState = (TunnelStateData *)data;
-    assert (cbdataReferenceValid (tunnelState));
-    tunnelState->server.writer = nullptr;
-
-    tunnelState->writeServerDone(buf, len, flag, xerrno);
-}
-
 void
 TunnelStateData::writeServerDone(char *, size_t len, Comm::Flag flag, int xerrno)
 {
+    server.writer = nullptr;
     debugs(26, 3, server << ", " << len << " bytes written, flag=" << flag);
 
     if (flag == Comm::ERR_CLOSING)
@@ -1332,17 +1389,6 @@ TunnelStateData::writeServerDone(char *, size_t len, Comm::Flag flag, int xerrno
         copyClientBytes();
 }
 
-/* Writes data from the server buffer to the client side */
-void
-TunnelStateData::WriteClientDone(const Comm::ConnectionPointer &, char *buf, size_t len, Comm::Flag flag, int xerrno, void *data)
-{
-    TunnelStateData *tunnelState = (TunnelStateData *)data;
-    assert (cbdataReferenceValid (tunnelState));
-    tunnelState->client.writer = nullptr;
-
-    tunnelState->writeClientDone(buf, len, flag, xerrno);
-}
-
 void
 TunnelStateData::Connection::dataSent(size_t amount)
 {
@@ -1354,14 +1400,6 @@ TunnelStateData::Connection::dataSent(size_t amount)
     if (size_ptr)
         *size_ptr += amount;
 
-}
-
-void
-TunnelStateData::Connection::write(const char *b, int size, AsyncCall::Pointer &callback, FREE * free_func)
-{
-    writer = callback;
-    dirty = true;
-    Comm::Write(conn, b, size, callback, free_func);
 }
 
 template <typename Method>
@@ -1407,9 +1445,11 @@ TunnelStateData::Connection::sendEof()
     }
 }
 
+/* Writes data from the server buffer to the client side */
 void
 TunnelStateData::writeClientDone(char *, size_t len, Comm::Flag flag, int xerrno)
 {
+    client.writer = nullptr;
     debugs(26, 3, client << ", " << len << " bytes written, flag=" << flag);
 
     if (flag == Comm::ERR_CLOSING)
@@ -1483,7 +1523,7 @@ tunnelDelayedClientRead(void *data)
     tunnel->client.readPending = nullptr;
     static uint64_t counter=0;
     debugs(26, 7, "Client read(2) delayed " << ++counter << " times");
-    tunnel->copyRead(tunnel->client, tunnel->server, TunnelStateData::ReadClient);
+    tunnel->copyRead(tunnel->client, tunnel->server);
     CodeContext::Reset(savedContext);
 }
 
@@ -1499,26 +1539,13 @@ tunnelDelayedServerRead(void *data)
     tunnel->server.readPending = nullptr;
     static uint64_t counter=0;
     debugs(26, 7, "Server read(2) delayed " << ++counter << " times");
-    tunnel->copyRead(tunnel->server, tunnel->client, TunnelStateData::ReadServer);
+    tunnel->copyRead(tunnel->server, tunnel->client);
     CodeContext::Reset(savedContext);
 }
 
 void
-TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const completion)
+TunnelSide::read()
 {
-    debugs(26, 5, "from=" << from << "; writing to=" << to);
-
-    assert(from.len == 0);
-
-    // Stop reading from source if the destination is gone. This both increases
-    // `from` chances to realize what happened at the `to` end and terminates an
-    // otherwise potentially infinite stream of incoming `from` bytes.
-    if (!Comm::IsConnOpen(to.conn)) {
-        debugs(26, 4, "closing " << from << " because " << to << " is gone");
-        from.conn->close();
-        return;
-    }
-
     // If only the minimum permitted read size is going to be attempted
     // then we schedule an event to try again in a few I/O cycles.
     // Allow at least 1 byte to be read every (0.3*10) seconds.
@@ -1532,9 +1559,7 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
         return;
     }
 
-    AsyncCall::Pointer call = commCbCall(5,4, "TunnelBlindCopyReadHandler",
-                                         CommIoCbPtrFun(completion, this));
-    comm_read(from.conn, from.buf, bw, call);
+    // XXX: comm_read(...); and then ReadNow() into BodyPipe 
 }
 
 void
@@ -1542,8 +1567,7 @@ TunnelStateData::copyClientBytes()
 {
 #if USE_ADAPTATION
     if (client.adaptationAccessWait) {
-        // XXX: We should only pause _writing_, which, in this context, happens
-        // _inside_ the copy() call below Everything else, including moving
+        // XXX: We should only pause _writing_. Everything else, including moving
         // prefetched data and reading new bytes, should continue to happen.
         debugs(26, 5, "waiting for REQMOD adaptation_access check");
         return;
@@ -1556,9 +1580,9 @@ TunnelStateData::copyClientBytes()
         preReadClientData.consume(copyBytes);
         client.bytesIn(copyBytes);
         if (keepGoingAfterRead(copyBytes, Comm::OK, 0, client, server))
-            copy(copyBytes, client, server, TunnelStateData::WriteServerDone);
+            server.write(client);
     } else
-        copyRead(client, server, ReadClient);
+        copyRead(client, server);
 }
 
 void
@@ -1566,23 +1590,22 @@ TunnelStateData::copyServerBytes()
 {
 #if USE_ADAPTATION
     if (server.adaptationAccessWait) {
-        // XXX: We should only pause _writing_, which, in this context, happens
-        // _inside_ the copy() call below Everything else, including moving
+        // XXX: We should only pause _writing_. Everything else, including moving
         // prefetched data and reading new bytes, should continue to happen.
         debugs(26, 5, "waiting for RESPMOD adaptation_access check");
         return;
     }
 #endif
     if (preReadServerData.length()) {
-        debugs(26, 7, "pre-read bytes: " << preReadServerData.length());
+        debugs(26, DBG_DATA, "Tunnel server PUSH Payload: \n" << Raw("", preReadServerData.rawContent(), preReadServerData.contentSize()) << "\n----------");
         size_t copyBytes = preReadServerData.length() > SQUID_TCP_SO_RCVBUF ? SQUID_TCP_SO_RCVBUF : preReadServerData.length();
         memcpy(server.buf, preReadServerData.rawContent(), copyBytes);
         preReadServerData.consume(copyBytes);
         server.bytesIn(copyBytes);
         if (keepGoingAfterRead(copyBytes, Comm::OK, 0, server, client))
-            copy(copyBytes, server, client, TunnelStateData::WriteClientDone);
+            client.write(server);
     } else
-        copyRead(server, client, ReadServer);
+        copyRead(server, client);
 }
 
 /**
@@ -1607,24 +1630,15 @@ tunnelStartShoveling(TunnelStateData *tunnelState)
 #if USE_ADAPTATION
         tunnelState->startAdaptationAccessCheck();
 #endif
-        // XXX: Server bytes received before shoveling are in preReadServerData, so server.len is 0 here.
-        Assure(!tunnelState->server.len);
-        if (!tunnelState->server.len)
-            tunnelState->copyServerBytes();
-        else {
-            // TODO: Remove this dead else branch. Move its "Tunnel server PUSH Payload" debugs() before the copyServerBytes().
-            Assure(!"XXX: unreachable code");
-            debugs(26, DBG_DATA, "Tunnel server PUSH Payload: \n" << Raw("", tunnelState->server.buf, tunnelState->server.len) << "\n----------");
-            tunnelState->copy(tunnelState->server.len, tunnelState->server, tunnelState->client, TunnelStateData::WriteClientDone);
-        }
-
+        // XXX: Move to TunnelStateData construction code.
         if (tunnelState->http.valid() && tunnelState->http->getConn() && !tunnelState->http->getConn()->inBuf.isEmpty()) {
             SBuf * const in = &tunnelState->http->getConn()->inBuf;
             debugs(26, DBG_DATA, "Tunnel client PUSH Payload: \n" << *in << "\n----------");
             tunnelState->preReadClientData.append(*in);
             in->consume(); // ConnStateData buffer accounting after the shuffle.
         }
-        tunnelState->copyClientBytes();
+        tunnelState->client.start();
+        tunnelState->server.start();
     }
 }
 
@@ -1705,6 +1719,11 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
         retryOrBail(); // will bail, logging savedError
         return;
     }
+
+adaptedBodySource_ = answer.message->body_pipe;
+const auto didSetConsumer = adaptedBodySource_->setConsumerIfNotLate(this);
+// assume that adaptation does not auto-consume on failures
+Assure(didSetConsumer);
 
     client.adaptBytes = (*answer == AdaptBytes::on);
 
@@ -1897,7 +1916,9 @@ TunnelStateData::notePeerReadyToShovel(const Comm::ConnectionPointer &conn)
                                              CommIoCbPtrFun(tunnelConnectedWriteDone, this));
         al->reply = HttpReply::MakeConnectionEstablished();
         const auto mb = al->reply->pack();
-        client.write(mb->content(), mb->contentSize(), call, mb->freeFunc());
+        client.writer = call;
+        client.dirty = true;
+        Comm::Write(client.conn, mb, call);
         delete mb;
     }
 }
