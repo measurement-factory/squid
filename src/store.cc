@@ -653,30 +653,6 @@ StoreEntry::setPublicKey(const KeyScope scope)
 {
     debugs(20, 3, *this);
 
-    Assure(scope == ksDefault || scope == ksRevalidation || scope == ksCollapsedVaryCandidate);
-
-    auto publicKeyStatus = ksOther;
-    if (key && !EBIT_TEST(flags, KEY_PRIVATE)) {
-        publicKeyStatus = publicKeyScope();
-        // ksDefault -> ksRevalitation switch is not supported
-        Assure(publicKeyStatus != ksDefaultEqual || scope != ksRevalidation);
-        if ((publicKeyStatus == ksDefaultEqual && scope == ksDefault) ||
-            (publicKeyStatus == ksRevalidationEqual && scope == ksRevalidation) ||
-            (publicKeyStatus == ksCollapsedVaryCandidateEqual && scope == ksCollapsedVaryCandidate)) {
-            return true; // Nothing to do: Already have a public key with the requested scope.
-        }
-
-        // TODO: Address the following concern when adding support for SMP
-        // collapsed revalidation (which implies `transients` existence): Our
-        // public key K1 implies that we are in `transients`, indexed under K1.
-        // Once we change our key to K2 below, mem().xitTable.index would not be
-        // able to cover both keys and facilitate free of K1's transient slot.
-        // And we cannot purge that K1 slot now because older transactions may
-        // still broadcast using its index; private entries cannot broadcast
-        // keys instead of transient indexes.
-        // Assure(!Store::Controller::SmpAware());
-    }
-
     assert(mem_obj);
 
     /*
@@ -692,18 +668,36 @@ StoreEntry::setPublicKey(const KeyScope scope)
     assert(!EBIT_TEST(flags, RELEASE_REQUEST));
 
     try {
+        auto oldPubKey = publicKey();
+        std::optional<KeyScope> oldKeyScope;
+        if (oldPubKey) {
+            if (storeKeyHashCmp(oldPubKey, calcPublicKey(ksCollapsedVaryCandidate)) == 0)
+                oldKeyScope = ksCollapsedVaryCandidate;
+            else if (isSmpCollapsedRevalidationInitiator())
+                oldKeyScope = ksRevalidation;
+        }
+
         EntryGuard newVaryMarker(adjustVary(), "setPublicKey+failure");
-        const cache_key *pubKey = calcPublicKey(scope);
-        Store::Root().evictIfFound(pubKey);
-        std::optional<KeyScope> prevKeyScope;
-        if (isSmpCollapsedRevalidationInitiator())
-            prevKeyScope = ksRevalidation;
-        if (publicKeyStatus == ksCollapsedVaryCandidateEqual && publicKey())
-            prevKeyScope = ksCollapsedVaryCandidate;
-        Store::CollapsedEntryTransientsState collapsedEntryState(this, prevKeyScope);
-        Store::Root().addWriting(this, pubKey);
+        const auto newPubKey = calcPublicKey(scope);
+        if (oldPubKey) {
+            if (storeKeyHashCmp(oldPubKey, newPubKey) == 0)
+                return true; // Nothing to do: Already have a public key with the requested scope.
+            // TODO: Address the following concern when adding support for SMP
+            // collapsed revalidation (which implies `transients` existence): Our
+            // public key K1 implies that we are in `transients`, indexed under K1.
+            // Once we change our key to K2 below, mem().xitTable.index would not be
+            // able to cover both keys and facilitate free of K1's transient slot.
+            // And we cannot purge that K1 slot now because older transactions may
+            // still broadcast using its index; private entries cannot broadcast
+            // keys instead of transient indexes.
+            // Assure(!Store::Controller::SmpAware());
+        }
+
+        Store::Root().evictIfFound(newPubKey);
+        Store::CollapsedEntryTransientsState collapsedEntryState(this, oldKeyScope);
+        Store::Root().addWriting(this, newPubKey);
         collapsedEntryState.release();
-        forcePublicKey(pubKey);
+        forcePublicKey(newPubKey);
         newVaryMarker.unlockAndReset("setPublicKey+success");
         return true;
     } catch (const std::exception &ex) {
@@ -712,24 +706,12 @@ StoreEntry::setPublicKey(const KeyScope scope)
     return false;
 }
 
-/// current public key scope
-/// \prec This entry is public.
-KeyScopeStatus
-StoreEntry::publicKeyScope() const
+bool
+StoreEntry::hasPublicKey(const KeyScope scope) const
 {
     const auto pubKey = publicKey();
-    assert(pubKey);
-
-    if (mem_obj && mem_obj->request && (mem_obj->vary_headers != mem_obj->request->vary_headers)) // vary changed
-        return ksOther;
-    if (storeKeyHashCmp(pubKey, calcPublicKey(ksDefault)) == 0)
-        return ksDefaultEqual;
-    if (storeKeyHashCmp(pubKey, calcPublicKey(ksRevalidation)) == 0)
-        return ksRevalidationEqual;
-    if (storeKeyHashCmp(pubKey, calcPublicKey(ksCollapsedVaryCandidate)) == 0)
-        return ksCollapsedVaryCandidateEqual;
-
-    return ksOther;
+    Assure(pubKey);
+    return storeKeyHashCmp(pubKey, calcPublicKey(scope)) == 0;
 }
 
 /// Unconditionally sets public key for this store entry.
@@ -1863,7 +1845,7 @@ char const *
 StoreEntry::getSerialisedMetaData(size_t &length) const
 {
     Assure(publicKey());
-    Assure(publicKeyScope() == ksDefaultEqual);
+    Assure(hasPublicKey(ksDefault));
     return static_cast<const char *>(Store::PackSwapMeta(*this, length).release());
 }
 

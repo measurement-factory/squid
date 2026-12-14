@@ -127,8 +127,6 @@ public:
 
     void forcePublicKey(const cache_key *newkey);
 
-    KeyScopeStatus publicKeyScope() const;
-
     /// \returns public key (if the entry has it) or nil (otherwise)
     const cache_key *publicKey() const {
         return (!EBIT_TEST(flags, KEY_PRIVATE)) ?
@@ -323,6 +321,10 @@ public:
     /// Calculates correct public key for feeding forcePublicKey().
     /// Assumes adjustVary() has been called for this entry already.
     const cache_key *calcPublicKey(KeyScope) const;
+
+    /// whether the key is equal to the newly calculated public key with the given scope
+    /// \prec This entry is public.
+    bool hasPublicKey(KeyScope) const;
 
 #if USE_ADAPTATION
     /// call back producer when more buffer space is available

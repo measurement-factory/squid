@@ -812,7 +812,7 @@ Store::Controller::syncCollapsed(const sfileno xitIndex)
     assert(transients->isReader(*collapsed));
 
     if (entryStatus.collapsedVaryCandidateApplied) {
-        Assure(collapsed->publicKeyScope() == ksCollapsedVaryCandidateEqual);
+        Assure(collapsed->hasPublicKey(ksCollapsedVaryCandidate));
         transientsDisconnect(*collapsed);
         const auto key = collapsed->calcPublicKey(ksDefault);
         collapsed->forcePublicKey(key);
