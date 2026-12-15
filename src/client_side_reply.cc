@@ -1579,18 +1579,7 @@ clientReplyContext::identifyStoreObject()
     // the opposite condition, but the condition itself should be adjusted
     // (e.g., to honor flags.noCache in cache manager requests).
     if (!r->flags.noCache || r->flags.internal) {
-        auto e = storeGetPublicByRequest(r);
-
-        if (!e && Config.onoff.collapsed_forwarding && http->request->vary_headers.isEmpty()) {
-            e = storeGetPublicByRequest(http->request, ksCollapsedVaryCandidate);
-            if (e && e->hittingRequiresCollapsing() && !startCollapsingOn(*e, true)) {
-                debugs(85, 3, "prohibited CF MISS " << *e);
-                forgetHit();
-                http->updateLoggingTags(LOG_TCP_MISS);
-                doGetMoreData();
-                return;
-            }
-        }
+        const auto e = storeGetPublicByRequest(r);
         identifyFoundObject(e, storeLookupString(bool(e)));
     } else {
         // "external" no-cache requests skip Store lookups
@@ -1619,6 +1608,16 @@ clientReplyContext::identifyFoundObject(StoreEntry *newEntry, const char *detail
         ipcacheInvalidateNegative(r->url.host());
 
     if (!e) {
+        if (Config.onoff.collapsed_forwarding && http->request->vary_headers.isEmpty()) {
+            const auto ce = storeGetPublicByRequest(http->request, ksCollapsedVaryCandidate);
+            if (ce && ce->hittingRequiresCollapsing() && !startCollapsingOn(*ce, true)) {
+                debugs(85, 3, "prohibited CF MISS " << *ce);
+                ce->abandon(__func__);
+                http->updateLoggingTags(LOG_TCP_MISS);
+                doGetMoreData();
+                return;
+            }
+        }
         /** \li If no StoreEntry object is current assume this object isn't in the cache set MISS*/
         debugs(85, 3, "StoreEntry is NULL -  MISS");
         http->updateLoggingTags(LOG_TCP_MISS);
