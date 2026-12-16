@@ -519,9 +519,9 @@ StoreEntry::doAbandon(const char *context)
 }
 
 StoreEntry *
-storeGetPublic(const char *uri, const HttpRequestMethod& method)
+storeGetPublic(const char *uri, const HttpRequestMethod& method, const KeyScope keyScope)
 {
-    return Store::Root().find(storeKeyPublic(uri, method));
+    return Store::Root().find(storeKeyPublic(uri, method, keyScope));
 }
 
 StoreEntry *
