@@ -1016,9 +1016,8 @@ clientReplyContext::purgeDoPurge()
 {
     auto firstFound = false;
     auto entryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET);
-    if (!entryCandidate && Config.onoff.collapsed_forwarding) {
+    if (!entryCandidate && Config.onoff.collapsed_forwarding)
         entryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET, ksCollapsedVaryCandidate);
-    }
 
     if (entryCandidate) {
         const auto entry = entryCandidate;
@@ -1039,8 +1038,13 @@ clientReplyContext::purgeDoPurge()
 
     detailStoreLookup(storeLookupString(firstFound));
 
-    if (const auto entry = storeGetPublicByRequestMethod(http->request, Http::METHOD_HEAD)) {
-        if (!purgeEntry(*entry, Http::METHOD_HEAD))
+    auto headEntryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_HEAD);
+    if (!headEntryCandidate && Config.onoff.collapsed_forwarding)
+        headEntryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_HEAD, ksCollapsedVaryCandidate);
+
+    if (headEntryCandidate) {
+        headEntryCandidate->ensureMemObject(storeId(), http->log_uri, http->request->method);
+        if (!purgeEntry(*headEntryCandidate, Http::METHOD_HEAD))
             return;
     }
 
@@ -1049,6 +1053,8 @@ clientReplyContext::purgeDoPurge()
             && http->request->vary_headers.find('=') != SBuf::npos) {
         // XXX: performance regression, c_str() reallocates
         SBuf tmp(http->request->effectiveRequestUri());
+
+        // No support for Vary-based ksCollapsedVaryCandidate entries.
 
         if (const auto entry = storeGetPublic(tmp.c_str(), Http::METHOD_GET)) {
             if (!purgeEntry(*entry, Http::METHOD_GET, "Vary "))
