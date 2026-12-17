@@ -85,6 +85,11 @@ inline bool operator !(const OnOff value) { return value == OnOff::off; }
 
 #if USE_ADAPTATION
 
+/// Used for delivering ErrorState to TunnelStateData via TunnelAdaptationAnswer.
+/// XXX: We should refcount ErrorState objects instead of cbdata-protecting them.
+/// \sa Security::EncryptorAnswer
+using TunnelErrorPointer = std::unique_ptr<ErrorState>;
+
 /// TunnelAdaptationAccessCheck result.
 class TunnelAdaptationAnswer
 {
@@ -95,18 +100,13 @@ public:
     TunnelAdaptationAnswer() = default;
 
     /// Terminate the tunnel.
-    explicit TunnelAdaptationAnswer(const CbcPointer<ErrorState> &anError): error(anError) {}
+    explicit TunnelAdaptationAnswer(TunnelErrorPointer anError): error(std::move(anError)) {}
 
     /// Adaptation of bytes tunneled in our direction is in progress.
     explicit TunnelAdaptationAnswer(const Http::MessagePointer &m): adaptedMessage(m) {}
 
-    ~TunnelAdaptationAnswer() { delete error.get(); }
-
     /// A tunnel-terminating problem (if any).
-    /// Answer recipients must clear the error member in order to keep its info.
-    /// XXX: We should refcount ErrorState instead of cbdata-protecting it.
-    /// \sa Security::EncryptorAnswer
-    CbcPointer<ErrorState> error; ///< problem details (nil on success)
+    TunnelErrorPointer error;
 
     /// A being-adapted message. Nil when no adaptation is going on.
     Http::MessagePointer adaptedMessage;
@@ -137,7 +137,7 @@ private:
     void endHarshly(const ErrorDetail::Pointer &);
 
     /// Inform our initiator about the chosen adaptation path.
-    void sendAnswer(const Answer &);
+    void sendAnswer(Answer);
 
     /// noteAdaptationAnswer() helper that deals with answers having true `final` flag
     ErrorDetail::Pointer grokFinalAnswer(const Adaptation::Answer &);
@@ -679,8 +679,7 @@ void
 TunnelAdaptationAccessCheck::endHarshly(const ErrorDetail::Pointer &errDetail)
 {
     debugs(26, 3, errDetail);
-    // TODO: To simplify, Add CbcPointer::Make(), like RefCount::Make().
-    CbcPointer<ErrorState> error(new ErrorState(ERR_CANNOT_FORWARD, Http::scServiceUnavailable, filter_.request, filter_.al));
+    TunnelErrorPointer error(new ErrorState(ERR_CANNOT_FORWARD, Http::scServiceUnavailable, filter_.request, filter_.al));
     error->detailError(errDetail);
     // XXX: When this temporary Answer object is destroyed, it destroys
     // ErrorState! Security::PeerConnector gets away with it by storing the
@@ -688,7 +687,7 @@ TunnelAdaptationAccessCheck::endHarshly(const ErrorDetail::Pointer &errDetail)
     // pointer. On the other hand, our code, besides being buggy, is not safe
     // either because our `error` is not going to destroy ErrorState if we throw
     // before reaching Answer-creation or, in fixed code, Answer copying code!
-    sendAnswer(Answer(error));
+    sendAnswer(Answer(std::move(error)));
 }
 
 void
@@ -710,20 +709,20 @@ TunnelAdaptationAccessCheck::noteAdaptationAclCheckDone(Adaptation::ServiceGroup
 }
 
 void
-TunnelAdaptationAccessCheck::sendAnswer(const Answer &answer)
+TunnelAdaptationAccessCheck::sendAnswer(Answer answer)
 {
     if (!callback_)
         return; // we have informed the tunnel already
 
-    callback_.answer() = answer;
+    callback_.answer() = std::move(answer);
     ScheduleCallHere(callback_.release());
 }
 
 std::ostream &
 operator <<(std::ostream &os, const TunnelAdaptationAnswer &a)
 {
-    if (a.error.set())
-        os << a.error;
+    if (a.error)
+        os << a.error.get();
     else if (a.adaptedMessage)
         os << "adapt-via-" << a.adaptedMessage->body_pipe;
     else
@@ -1657,14 +1656,11 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
 {
     client.adaptationAccessWait.finish();
 
-    if (answer.error.set()) {
-        const auto error = answer.error.get();
-        Assure(error);
-        if (!savedError) { // first error wins
-            saveError(error);
-            answer.error.clear();
-        }
+    if (answer.error) {
+        if (!savedError) // first error wins
+            saveError(answer.error.release());
         // else we still bail, but we let `answer` to destroy the error object
+
         banRetries = "REQMOD failure";
         retryOrBail(banRetries); // will bail, logging savedError
         return;
@@ -1737,14 +1733,11 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Ans
     server.adaptationAccessWait.finish();
 
     // XXX: Almost duplicates noteReqmodAdaptationCheckDone().
-    if (answer.error.set()) {
-        if (!savedError) { // first error wins
-            const auto error = answer.error.get();
-            Assure(error);
-            saveError(error);
-            answer.error.clear();
-        }
+    if (answer.error) {
+        if (!savedError) // first error wins
+            saveError(answer.error.release());
         // else we still bail, but we let `answer` to destroy the error object
+
         banRetries = "RESPMOD failure";
         retryOrBail(banRetries); // will bail, logging savedError
         return;
