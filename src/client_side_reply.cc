@@ -1015,7 +1015,12 @@ void
 clientReplyContext::purgeDoPurge()
 {
     auto firstFound = false;
-    if (const auto entry = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET)) {
+    auto entryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET);
+    if (!entryCandidate && Config.onoff.collapsed_forwarding)
+        entryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET, ksCollapsedVaryCandidate);
+
+    if (entryCandidate) {
+        const auto entry = entryCandidate;
         // special entries are only METHOD_GET entries without variance
         if (EBIT_TEST(entry->flags, ENTRY_SPECIAL)) {
             http->updateLoggingTags(LOG_TCP_DENIED);
@@ -1026,14 +1031,20 @@ clientReplyContext::purgeDoPurge()
             return;
         }
         firstFound = true;
+        entry->ensureMemObject(storeId(), http->log_uri, http->request->method);
         if (!purgeEntry(*entry, Http::METHOD_GET))
             return;
     }
 
     detailStoreLookup(storeLookupString(firstFound));
 
-    if (const auto entry = storeGetPublicByRequestMethod(http->request, Http::METHOD_HEAD)) {
-        if (!purgeEntry(*entry, Http::METHOD_HEAD))
+    auto headEntryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_HEAD);
+    if (!headEntryCandidate && Config.onoff.collapsed_forwarding)
+        headEntryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_HEAD, ksCollapsedVaryCandidate);
+
+    if (headEntryCandidate) {
+        headEntryCandidate->ensureMemObject(storeId(), http->log_uri, http->request->method);
+        if (!purgeEntry(*headEntryCandidate, Http::METHOD_HEAD))
             return;
     }
 
@@ -1042,6 +1053,8 @@ clientReplyContext::purgeDoPurge()
             && http->request->vary_headers.find('=') != SBuf::npos) {
         // XXX: performance regression, c_str() reallocates
         SBuf tmp(http->request->effectiveRequestUri());
+
+        // No support for Vary-based ksCollapsedVaryCandidate entries.
 
         if (const auto entry = storeGetPublic(tmp.c_str(), Http::METHOD_GET)) {
             if (!purgeEntry(*entry, Http::METHOD_GET, "Vary "))
@@ -1597,7 +1610,13 @@ clientReplyContext::identifyFoundObject(StoreEntry *newEntry, const char *detail
     detailStoreLookup(detail);
 
     HttpRequest *r = http->request;
-    http->storeEntry(newEntry);
+
+    auto candidateEntry = newEntry;
+    if (!candidateEntry && Config.onoff.collapsed_forwarding) {
+        candidateEntry = storeGetPublicByRequest(http->request, ksCollapsedVaryCandidate);
+    }
+
+    http->storeEntry(candidateEntry);
     const auto e = http->storeEntry();
 
     /* Release IP-cache entries on reload */

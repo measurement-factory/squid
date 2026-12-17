@@ -1006,8 +1006,12 @@ htcpSpecifier::checkHit()
         return;
     }
 
-    const auto e = storeGetPublicByRequest(checkHitRequest.getRaw());
+    auto e = storeGetPublicByRequest(checkHitRequest.getRaw());
     StoreEntry *hit = nullptr;
+
+    if (!e && Config.onoff.collapsed_forwarding) {
+        e = storeGetPublicByRequest(checkHitRequest.getRaw(), ksCollapsedVaryCandidate);
+    }
 
     if (!e) {
         debugs(31, 3, "NO; public object not found");

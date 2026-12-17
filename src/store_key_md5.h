@@ -17,7 +17,8 @@
 
 typedef enum {
     ksDefault = 0,
-    ksRevalidation
+    ksRevalidation,
+    ksCollapsedVaryCandidate
 } KeyScope;
 
 cache_key *storeKeyDup(const cache_key *);

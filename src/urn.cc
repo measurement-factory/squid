@@ -22,6 +22,7 @@
 #include "MemBuf.h"
 #include "mime_header.h"
 #include "RequestFlags.h"
+#include "SquidConfig.h"
 #include "Store.h"
 #include "StoreClient.h"
 #include "tools.h"
@@ -174,6 +175,10 @@ UrnState::start(HttpRequest * r, StoreEntry * e)
     }
 
     auto urlEntry = storeGetPublic(urlres, Http::METHOD_GET);
+
+    if (!urlEntry && Config.onoff.collapsed_forwarding) {
+        urlEntry = storeGetPublic(urlres, Http::METHOD_GET, ksCollapsedVaryCandidate);
+    }
 
     if (!urlEntry || (urlEntry->hittingRequiresCollapsing() && !startCollapsingOn(*urlEntry, false))) {
         urlres_e = storeCreateEntry(urlres, urlres, RequestFlags(), Http::METHOD_GET);

@@ -93,6 +93,8 @@ public:
     /// false if the writer failed to finish update of a collapsed revalidation entry
     std::atomic<uint8_t> writerUpdateApplied;
 
+    std::atomic<uint8_t> collapsedVaryCandidateApplied;
+
     // fields marked with [app] can be modified when appending-while-reading
     // fields marked with [update] can be modified when updating-while-reading
 
@@ -273,6 +275,8 @@ public:
     /// mark the shared updating entry after the update has been successfully applied
     /// to the entry being updated
     void updateApplied(sfileno);
+
+    void setCollapsedVaryCandidateApplied(sfileno);
 
     /// finds, locks, and returns an anchor for an empty key position,
     /// erasing the old entry (if any)
