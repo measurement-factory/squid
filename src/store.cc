@@ -644,6 +644,10 @@ StoreEntry::setPrivateKey(const bool shareable, const bool permanent, const Evic
     hashInsert(newkey);
 }
 
+// A RAII wrapper for storeKeyDup()/storeKeyFree() calls.
+// The std::integral_constant trick allows to create std::unique_ptr without passing &storeKeyFree each time.
+using UniqueCacheKey = std::unique_ptr<cache_key, std::integral_constant<decltype(&storeKeyFree), &storeKeyFree>>;
+
 bool
 StoreEntry::setPublicKey(const KeyScope scope)
 {
@@ -674,9 +678,12 @@ StoreEntry::setPublicKey(const KeyScope scope)
         }
 
         EntryGuard newVaryMarker(adjustVary(), "setPublicKey+failure");
-        const auto newPubKey = calcPublicKey(scope);
+        // Key duplication is needed because the key is stored in a
+        // static memory that may be overwritten by another call of
+        // storeKeyPublic*() family (e.g., with a different scope).
+        UniqueCacheKey newPubKey(storeKeyDup(calcPublicKey(scope)));
         if (oldPubKey) {
-            if (storeKeyHashCmp(oldPubKey, newPubKey) == 0)
+            if (storeKeyHashCmp(oldPubKey, newPubKey.get()) == 0)
                 return true; // Nothing to do: Already have a public key with the requested scope.
             // TODO: Address the following concern when adding support for SMP
             // collapsed revalidation (which implies `transients` existence): Our
@@ -689,11 +696,11 @@ StoreEntry::setPublicKey(const KeyScope scope)
             // Assure(!Store::Controller::SmpAware());
         }
 
-        Store::Root().evictIfFound(newPubKey);
+        Store::Root().evictIfFound(newPubKey.get());
         Store::CollapsedEntryTransientsState collapsedEntryState(this, oldKeyScope);
-        Store::Root().addWriting(this, newPubKey);
+        Store::Root().addWriting(this, newPubKey.get());
         collapsedEntryState.release();
-        forcePublicKey(newPubKey);
+        forcePublicKey(newPubKey.get());
         newVaryMarker.unlockAndReset("setPublicKey+success");
         return true;
     } catch (const std::exception &ex) {

@@ -1015,7 +1015,13 @@ void
 clientReplyContext::purgeDoPurge()
 {
     auto firstFound = false;
-    if (const auto entry = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET)) {
+    auto entryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET);
+    if (!entryCandidate && Config.onoff.collapsed_forwarding) {
+        entryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET, ksCollapsedVaryCandidate);
+    }
+
+    if (entryCandidate) {
+        const auto entry = entryCandidate;
         // special entries are only METHOD_GET entries without variance
         if (EBIT_TEST(entry->flags, ENTRY_SPECIAL)) {
             http->updateLoggingTags(LOG_TCP_DENIED);
@@ -1026,6 +1032,7 @@ clientReplyContext::purgeDoPurge()
             return;
         }
         firstFound = true;
+        entry->ensureMemObject(storeId(), http->log_uri, http->request->method);
         if (!purgeEntry(*entry, Http::METHOD_GET))
             return;
     }
@@ -1597,7 +1604,13 @@ clientReplyContext::identifyFoundObject(StoreEntry *newEntry, const char *detail
     detailStoreLookup(detail);
 
     HttpRequest *r = http->request;
-    http->storeEntry(newEntry);
+
+    auto candidateEntry = newEntry;
+    if (!candidateEntry && Config.onoff.collapsed_forwarding) {
+        candidateEntry = storeGetPublicByRequest(http->request, ksCollapsedVaryCandidate);
+    }
+
+    http->storeEntry(candidateEntry);
     const auto e = http->storeEntry();
 
     /* Release IP-cache entries on reload */
@@ -1608,16 +1621,6 @@ clientReplyContext::identifyFoundObject(StoreEntry *newEntry, const char *detail
         ipcacheInvalidateNegative(r->url.host());
 
     if (!e) {
-        if (Config.onoff.collapsed_forwarding && http->request->vary_headers.isEmpty()) {
-            const auto ce = storeGetPublicByRequest(http->request, ksCollapsedVaryCandidate);
-            if (ce && ce->hittingRequiresCollapsing() && !startCollapsingOn(*ce, true)) {
-                debugs(85, 3, "prohibited CF MISS " << *ce);
-                ce->abandon(__func__);
-                http->updateLoggingTags(LOG_TCP_MISS);
-                doGetMoreData();
-                return;
-            }
-        }
         /** \li If no StoreEntry object is current assume this object isn't in the cache set MISS*/
         debugs(85, 3, "StoreEntry is NULL -  MISS");
         http->updateLoggingTags(LOG_TCP_MISS);
@@ -1662,6 +1665,14 @@ clientReplyContext::identifyFoundObject(StoreEntry *newEntry, const char *detail
         debugs(85, 3, "no-cache REFRESH MISS " << *e);
         forgetHit();
         http->updateLoggingTags(LOG_TCP_CLIENT_REFRESH_MISS);
+        doGetMoreData();
+        return;
+    }
+
+    if (e->hittingRequiresCollapsing() && !startCollapsingOn(*e, false)) {
+        debugs(85, 3, "prohibited CF MISS " << *e);
+        forgetHit();
+        http->updateLoggingTags(LOG_TCP_MISS);
         doGetMoreData();
         return;
     }
