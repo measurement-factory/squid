@@ -256,6 +256,7 @@ public:
 
         /// Closes an open connection, via comm_remove_close_handler() if requested.
         /// Does not inform a connection closure callback given to initConnection().
+        /// Terminates adaptationAccessWait (if any).
         /// Does nothing if the connection is already closed.
         /// \prec !writer
         void closeSilently(ResetWhenClosing);
@@ -1122,6 +1123,8 @@ void
 TunnelStateData::Connection::closeSilently(const ResetWhenClosing resetWhenClosing)
 {
     if (Comm::IsConnOpen(conn)) {
+        adaptationAccessWait.cancel("closing tunnel end");
+
         // If a reader and/or writer is active, and our caller does not
         // deleteThis(), it will receive ERR_CLOSING and correctly ignore it.
         Assure(closer);
