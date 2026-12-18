@@ -16,6 +16,7 @@
 #include "fd.h"
 #include "fde.h"
 #include "ipc/MemMap.h"
+#include "security/Io.h"
 #include "security/Session.h"
 #include "SquidConfig.h"
 #include "ssl/bio.h"
@@ -35,8 +36,33 @@ tls_read_method(int fd, char *buf, int len)
     auto session = fd_table[fd].ssl.get();
     debugs(83, 3, "started for session=" << (void*)session);
 
+    // TODO: replace with Security::PrepForIo()
+    Security::ForgetErrors();
+    errno = 0;
+
 #if USE_OPENSSL
+    // We call OpenSSL even when `len` is zero because OpenSSL does perform I/O
+    // in that case and can detect close_notify alerts and EOF conditions.
     int i = SSL_read(session, buf, len);
+    const auto savedErrno = errno;
+
+    // XXX: SSL_read() documentation does not distinguish zero result from a
+    // negative one. Both mean "The read operation was not successful". Those
+    // docs explicitly tell us to call SSL_get_error() in both cases. It is not
+    // clear why we treat zero specially (and whether we should do that).
+    if (i == 0) {
+        // An "expected" TLS end gets SSL_ERROR_ZERO_RETURN. That happens either
+        // after EOF with SSL_OP_IGNORE_UNEXPECTED_EOF set or after close_notify.
+        //
+        // XXX: Explain why we are ignoring the following documentation fact:
+        // "On an unexpected EOF, versions before OpenSSL 3.0 returned
+        // SSL_ERROR_SYSCALL" (rather than SSL_ERROR_SSL we are checking here).
+        const auto unexpectedEof = SSL_get_error(session, i) == SSL_ERROR_SSL;
+        Security::ForgetErrors();
+        errno = savedErrno;
+        if (unexpectedEof)
+            i = -1;
+    }
 #elif USE_GNUTLS
     int i = gnutls_record_recv(session, buf, len);
 #endif
