@@ -847,6 +847,9 @@ TunnelStateData::deleteThis()
     }
 
     Assure(doneAll());
+    // XXX: This fails when we close the last connection after EOF, triggering
+    // finishWritingAndDelete() and eventual tunnelServerClosed() notification,
+    // for example. We need to switch from legacy commCbCall() to job callbacks!
     Assure(inCall); // no need to manually delete this
 }
 
@@ -1359,6 +1362,9 @@ TunnelStateData::Connection::sendEof()
 {
     debugs(26, 3, "to " << *this);
     if (IsConnOpen(conn)) {
+        // TODO: Fully close if receivedEof? Current caller will do
+        // finishWritingAndDelete() in that case AFAICT, but that means we do
+        // shutdown() just before closing the connection, which feels wasteful.
         Assure(!writer);
         sentEof = true;
         Comm::HalfClose(conn->fd);
