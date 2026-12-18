@@ -543,7 +543,7 @@ squid_bio_ctrl(BIO *table, int cmd, long arg1, void *arg2)
 
     case BIO_CTRL_EOF:
         if (BIO_get_init(table)) {
-            Ssl::Bio *bio = static_cast<Ssl::Bio*>(BIO_get_data(table));
+            const auto bio = static_cast<Ssl::Bio*>(BIO_get_data(table));
             assert(bio);
             return bio->sawEof();
         }
