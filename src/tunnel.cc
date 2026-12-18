@@ -812,6 +812,9 @@ TunnelStateData::finishWritingAndDelete(Connection &remainingConnection)
     remainingConnection.conn->close();
 }
 
+SQUIDCEXTERN int backtrace(void *, int);
+SQUIDCEXTERN void backtrace_symbols_fd(void *, int, int);
+
 /// destroys the tunnel (after performing potentially-throwing cleanup)
 void
 TunnelStateData::deleteThis()
@@ -826,9 +829,14 @@ TunnelStateData::deleteThis()
     }
 
     Assure(doneAll());
-    // XXX: This fails when we close the last connection after EOF, triggering
-    // finishWritingAndDelete() and eventual tunnelServerClosed() notification,
-    // for example. We need to switch from legacy commCbCall() to job callbacks!
+    if (!inCall) {
+        static void *callarray[8192];
+        const auto n = backtrace(callarray, 8192);
+        backtrace_symbols_fd(callarray, n, fileno(DebugStream()));
+        // until all our callbacks are AsyncJob callbacks
+        AsyncJob::deleteThis("deleteThis() was called");
+        return;
+    }
     Assure(inCall); // no need to manually delete this
 }
 
