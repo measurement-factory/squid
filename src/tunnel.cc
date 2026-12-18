@@ -449,9 +449,10 @@ private:
     /// AdaptationAccessCheck answer recipient for Squid-to-server Connection
     void noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answer &);
 
-    /// Call deleteThis() after closing still-open TCP connections (if any).
+    /// Calls deleteThis() after closing still-open TCP connections (if any).
     /// Comm will send TCP RST on connections closed by this method.
-    void endHarshly(const ErrorDetail::Pointer &);
+    /// May release() (and save) the given error.
+    void endHarshly(std::unique_ptr<ErrorState> &);
 
 #endif /* USE_ADAPTATION */
 
@@ -1666,15 +1667,8 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
 {
     client.adaptationAccessWait.finish();
 
-    if (answer.error) {
-        Assure(*answer.error);
-        if (!savedError) // first error wins
-            saveError(answer.error->release());
-
-        banRetries = "REQMOD failure";
-        retryOrBail(banRetries); // will bail, logging savedError
-        return;
-    }
+    if (answer.error)
+        return endHarshly(*answer.error);
 
     server.consumeFrom(answer.adaptedMessage ? answer.adaptedMessage->body_pipe : client.bytesDestination);
 
@@ -1712,18 +1706,20 @@ TunnelStateData::Connection::consumeFrom(const BodyPipe::Pointer &source)
 }
 
 void
-TunnelStateData::endHarshly(const ErrorDetail::Pointer &errDetail)
+TunnelStateData::endHarshly(std::unique_ptr<ErrorState> &newError)
 {
-    debugs(26, 3, errDetail);
-
-    const auto error = new ErrorState(ERR_CANNOT_FORWARD, Http::scServiceUnavailable, request.getRaw(), al);
-    error->detailError(errDetail);
-    saveError(error);
+    Assure(newError);
+    debugs(26, 3, newError.get());
 
     // XXX: Partially duplicates the "bail" part of retryOrBail(), including
     // that code problems.
     peeringTimer.stop();
-    Assure(savedError);
+
+    if (!savedError) { // first error wins
+        saveError(newError.release());
+        Assure(savedError);
+    }
+
     *status_ptr = savedError->httpStatus;
     al->updateError(Error(savedError->type, savedError->detail));
     if (const auto h = http.valid())
@@ -1742,16 +1738,8 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Ans
 {
     server.adaptationAccessWait.finish();
 
-    // XXX: Almost duplicates noteReqmodAdaptationCheckDone().
-    if (answer.error) {
-        Assure(*answer.error);
-        if (!savedError) // first error wins
-            saveError(answer.error->release());
-
-        banRetries = "RESPMOD failure";
-        retryOrBail(banRetries); // will bail, logging savedError
-        return;
-    }
+    if (answer.error)
+        return endHarshly(*answer.error);
 
     client.consumeFrom(answer.adaptedMessage ? answer.adaptedMessage->body_pipe : server.bytesDestination);
 
