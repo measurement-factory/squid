@@ -67,7 +67,7 @@ protected:
     SBuf rbuf;  ///< Used to buffer input data.
 
 private:
-    bool sawEof_ = false; ///< sawEof() result
+    bool sawEof_ = false; ///< \copydoc sawEof()
 };
 
 /// BIO node to handle socket IO for squid client side
