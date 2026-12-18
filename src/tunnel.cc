@@ -738,29 +738,6 @@ operator <<(std::ostream &os, const TunnelAdaptationAnswer &a)
 
 /* TunnelStateData */
 
-void
-TunnelStateData::start()
-{
-    Assure(!"XXX: implement me");
-}
-
-void
-TunnelStateData::swanSong()
-{
-    BodyConsumer::swanSong();
-    BodyProducer::swanSong();
-}
-
-bool
-TunnelStateData::doneAll() const
-{
-#if USE_ADAPTATION
-    if (client.adaptationAccessWait || server.adaptationAccessWait)
-        return false;
-#endif
-    return !transportWait && !proxyProtocolWait && !encryptionWait && !peerWait && noConnections();
-}
-
 /// TunnelStateData::serverClosed() wrapper
 static void
 tunnelServerClosed(const CommCloseCbParams &params)
@@ -1560,6 +1537,8 @@ TunnelStateData::copyServerBytes()
 static void
 tunnelStartShoveling(TunnelStateData *tunnelState)
 {
+    debugs(26, 3, tunnelState->client << ' ' << tunnelState->server);
+
     assert(!tunnelState->transportWait);
     assert(!tunnelState->encryptionWait);
     assert(!tunnelState->peerWait);
@@ -1663,6 +1642,41 @@ TunnelStateData::startAdaptationAccessCheck()
     const auto respmodCallback = asyncCallback(26, 3, TunnelStateData::noteRespmodAdaptationCheckDone, this);
     const auto respmodJob = new TunnelAdaptationAccessCheck(respmodSearch, respmodCallback);
     server.adaptationAccessWait.start(respmodJob, respmodCallback);
+}
+
+void
+TunnelStateData::start()
+{
+    AsyncJob::start();
+
+    if (committedToServer) {
+        // Our tunnelStartShoveling() requires open server.conn. Something could
+        // start closing that connection before we were called. However, we
+        // cannot be called after server.noteClosure() because subsequent
+        // finishWritingAndDelete() would have deleted our non-writing job. We
+        // would not be writing because we never write before start().
+        tunnelStartShoveling(this);
+    } else {
+        debugs(26, 3, client);
+        startSelectingDestinations(request.getRaw(), al, nullptr);
+    }
+}
+
+void
+TunnelStateData::swanSong()
+{
+    BodyConsumer::swanSong();
+    BodyProducer::swanSong();
+}
+
+bool
+TunnelStateData::doneAll() const
+{
+#if USE_ADAPTATION
+    if (client.adaptationAccessWait || server.adaptationAccessWait)
+        return false;
+#endif
+    return !transportWait && !proxyProtocolWait && !encryptionWait && !peerWait && noConnections();
 }
 
 void
@@ -2046,7 +2060,7 @@ tunnelStart(ClientHttpRequest * http)
 #if USE_DELAY_POOLS
     tunnelState->server.setDelayId(DelayId::DelayClient(http));
 #endif
-    tunnelState->startSelectingDestinations(request, http->al, nullptr);
+    AsyncJob::Start(tunnelState);
 }
 
 void
@@ -2393,6 +2407,6 @@ switchToTunnel(HttpRequest *request, const Comm::ConnectionPointer &clientConn, 
 
     tunnelState->preReadServerData = preReadServerData;
 
-    tunnelStartShoveling(tunnelState);
+    AsyncJob::Start(tunnelState);
 }
 
