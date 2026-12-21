@@ -1734,9 +1734,9 @@ StoreEntry::storeErrorResponse(HttpReply *reply)
     buffer();
     replaceHttpReply(HttpReplyPointer(reply));
     flush();
-    negativeCache();
-    releaseRequest(false); // if it is safe to negatively cache, sharing is OK
     completeSuccessfully("replaceHttpReply() stored the entire error");
+    negativeCache();
+    hideFromNewcomers();
     unlock("StoreEntry::storeErrorResponse");
 }
 
