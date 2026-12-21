@@ -687,12 +687,6 @@ TunnelAdaptationAccessCheck::endHarshly(const ErrorDetail::Pointer &errDetail)
     const auto errorRaw = new ErrorState(ERR_CANNOT_FORWARD, Http::scServiceUnavailable, filter_.request, filter_.al);
     const auto error = std::make_shared< std::unique_ptr<ErrorState> >(errorRaw);
     error->get()->detailError(errDetail);
-    // XXX: When this temporary Answer object is destroyed, it destroys
-    // ErrorState! Security::PeerConnector gets away with it by storing the
-    // error in-place, but that code is unsafe because it uses a raw ErrorState
-    // pointer. On the other hand, our code, besides being buggy, is not safe
-    // either because our `error` is not going to destroy ErrorState if we throw
-    // before reaching Answer-creation or, in fixed code, Answer copying code!
     sendAnswer(Answer(error));
 }
 
