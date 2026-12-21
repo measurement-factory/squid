@@ -395,6 +395,10 @@ private:
     /// Comm will send TCP RST on connections closed by this method.
     void endHarshly(const ErrorDetail::Pointer &);
 
+    /// Writes `from` bytes that copy() kept during the adaptation_access check.
+    /// Does nothing if there are no such bytes (i.e. writing was not paused).
+    void resumePausedWriting(Connection &from, Connection &to, IOCB *);
+
 #endif /* USE_ADAPTATION */
 
 public:
@@ -1309,14 +1313,6 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
 void
 TunnelStateData::copyClientBytes()
 {
-    // XXX: client.len is positive here only if noteReqmodAdaptationCheckDone()
-    // resumes client bytes that copy() kept during the REQMOD adaptation_access
-    // check. Those bytes must be written before more bytes enter client.buf.
-    if (client.len) {
-        if (Comm::IsConnOpen(server.conn))
-            copy(client.len, client, server, WriteServerDone);
-        return;
-    }
     if (preReadClientData.length()) {
         debugs(26, 7, "pre-read bytes: " << preReadClientData.length());
         size_t copyBytes = preReadClientData.length() > SQUID_TCP_SO_RCVBUF ? SQUID_TCP_SO_RCVBUF : preReadClientData.length();
@@ -1332,15 +1328,6 @@ TunnelStateData::copyClientBytes()
 void
 TunnelStateData::copyServerBytes()
 {
-    // XXX: server.len is positive here only if noteRespmodAdaptationCheckDone()
-    // resumes server bytes that copy() kept during the RESPMOD
-    // adaptation_access check. Those bytes must be written before more bytes
-    // enter server.buf.
-    if (server.len) {
-        if (Comm::IsConnOpen(client.conn))
-            copy(server.len, server, client, WriteClientDone);
-        return;
-    }
     if (preReadServerData.length()) {
         debugs(26, 7, "pre-read bytes: " << preReadServerData.length());
         size_t copyBytes = preReadServerData.length() > SQUID_TCP_SO_RCVBUF ? SQUID_TCP_SO_RCVBUF : preReadServerData.length();
@@ -1460,6 +1447,18 @@ TunnelStateData::startAdaptationAccessCheck()
 }
 
 void
+TunnelStateData::resumePausedWriting(Connection &from, Connection &to, IOCB *completion)
+{
+    // Writing was not paused. A `from` read may still be pending.
+    if (!from.len)
+        return;
+
+    // The opposite direction's pending write will close `from` if `to` is closed.
+    if (Comm::IsConnOpen(to.conn))
+        copy(from.len, from, to, completion);
+}
+
+void
 TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answer &answer)
 {
     client.adaptationAccessWait.finish();
@@ -1469,22 +1468,16 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
     // bytes that we want to write to the server.
     Assure(Comm::IsConnOpen(client.conn));
 
-    // XXX: copyClientBytes() is called below only if client.len is positive.
-    // With zero client.len, a client read started during the REQMOD
-    // adaptation_access check may still be pending, and copyClientBytes()
-    // would start a second read, which Comm does not allow.
     if (!answer) {
         debugs(26, 5, "no REQMOD");
-        if (client.len)
-            copyClientBytes();
+        resumePausedWriting(client, server, WriteServerDone);
         return;
     }
 
     if (answer->kind == Adaptation::Answer::akError && !answer->final) {
         debugs(26, 5, "bypassing REQMOD");
         // TODO: Remember and log the error we are bypassing here?
-        if (client.len)
-            copyClientBytes();
+        resumePausedWriting(client, server, WriteServerDone);
         return;
     }
 
@@ -1497,8 +1490,7 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
             return;
         }
 
-        if (client.len)
-            copyClientBytes(); // XXX: We should be copying adapted bytes, not the virgin ones!
+        resumePausedWriting(client, server, WriteServerDone); // XXX: We should be copying adapted bytes, not the virgin ones!
         return;
 
     case Adaptation::Answer::akBlock: {
@@ -1552,22 +1544,16 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Ans
     // bytes that we want to write to the client.
     Assure(Comm::IsConnOpen(server.conn));
 
-    // XXX: copyServerBytes() is called below only if server.len is positive.
-    // With zero server.len, a server read started during the RESPMOD
-    // adaptation_access check may still be pending, and copyServerBytes()
-    // would start a second read, which Comm does not allow.
     if (!answer) {
         debugs(26, 5, "no RESPMOD");
-        if (server.len)
-            copyServerBytes();
+        resumePausedWriting(server, client, WriteClientDone);
         return;
     }
 
     if (answer->kind == Adaptation::Answer::akError && !answer->final) {
         debugs(26, 5, "bypassing RESPMOD");
         // TODO: Remember and log the error we are bypassing here?
-        if (server.len)
-            copyServerBytes();
+        resumePausedWriting(server, client, WriteClientDone);
         return;
     }
 
@@ -1583,8 +1569,7 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Ans
             return;
         }
 
-        if (server.len)
-            copyServerBytes(); // XXX: We should be copying adapted bytes, not the virgin ones!
+        resumePausedWriting(server, client, WriteClientDone); // XXX: We should be copying adapted bytes, not the virgin ones!
         return;
     }
 
