@@ -1078,7 +1078,7 @@ clientReplyContext::purgeDoPurge()
 bool
 clientReplyContext::purgeEntry(StoreEntry &entry, const Http::MethodType methodType, const char *descriptionPrefix)
 {
-    debugs(88, 4, descriptionPrefix << Http::MethodStr(methodType) << " '" << entry.url() << "'" );
+    debugs(88, 4, descriptionPrefix << Http::MethodStr(methodType) << " '" << entry << "'" );
 #if USE_HTCP
     neighborsHtcpClear(&entry, http->request, HttpRequestMethod(methodType), HTCP_CLR_PURGE);
 #endif
