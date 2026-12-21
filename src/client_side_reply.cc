@@ -1011,41 +1011,24 @@ clientReplyContext::purgeRequest()
     purgeDoPurge();
 }
 
-void
-clientReplyContext::purgeDoPurge()
+bool
+clientReplyContext::purgeDoPurgeForMethod(const HttpRequestMethod& method, const KeyScope keyScope)
 {
-    auto firstFound = false;
-    auto entryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET);
-    if (!entryCandidate && Config.onoff.collapsed_forwarding)
-        entryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET, ksCollapsedVaryCandidate);
+    auto found = false;
 
-    if (entryCandidate) {
-        const auto entry = entryCandidate;
+    if (const auto entry = storeGetPublicByRequestMethod(http->request, method, keyScope)) {
         // special entries are only METHOD_GET entries without variance
-        if (EBIT_TEST(entry->flags, ENTRY_SPECIAL)) {
+        if (method == Http::METHOD_GET && EBIT_TEST(entry->flags, ENTRY_SPECIAL)) {
             http->updateLoggingTags(LOG_TCP_DENIED);
             const auto err = clientBuildError(ERR_ACCESS_DENIED, Http::scForbidden, nullptr,
                                               http->getConn(), http->request, http->al);
             startError(err);
             entry->abandon(__func__);
-            return;
+            return found;
         }
-        firstFound = true;
-        entry->ensureMemObject(storeId(), http->log_uri, http->request->method);
+        found = true;
         if (!purgeEntry(*entry, Http::METHOD_GET))
-            return;
-    }
-
-    detailStoreLookup(storeLookupString(firstFound));
-
-    auto headEntryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_HEAD);
-    if (!headEntryCandidate && Config.onoff.collapsed_forwarding)
-        headEntryCandidate = storeGetPublicByRequestMethod(http->request, Http::METHOD_HEAD, ksCollapsedVaryCandidate);
-
-    if (headEntryCandidate) {
-        headEntryCandidate->ensureMemObject(storeId(), http->log_uri, http->request->method);
-        if (!purgeEntry(*headEntryCandidate, Http::METHOD_HEAD))
-            return;
+            return found;
     }
 
     /* And for Vary, release the base URI if none of the headers was included in the request */
@@ -1054,18 +1037,23 @@ clientReplyContext::purgeDoPurge()
         // XXX: performance regression, c_str() reallocates
         SBuf tmp(http->request->effectiveRequestUri());
 
-        // No support for Vary-based ksCollapsedVaryCandidate entries.
-
-        if (const auto entry = storeGetPublic(tmp.c_str(), Http::METHOD_GET)) {
-            if (!purgeEntry(*entry, Http::METHOD_GET, "Vary "))
-                return;
-        }
-
-        if (const auto entry = storeGetPublic(tmp.c_str(), Http::METHOD_HEAD)) {
-            if (!purgeEntry(*entry, Http::METHOD_HEAD, "Vary "))
-                return;
+        if (const auto entry = storeGetPublic(tmp.c_str(), method)) {
+            if (!purgeEntry(*entry, method.id(), "Vary "))
+                return found;
         }
     }
+
+    return found;
+}
+
+void
+clientReplyContext::purgeDoPurge()
+{
+    const auto firstFound = purgeDoPurgeForMethod(Http::METHOD_GET, ksDefault);
+    detailStoreLookup(storeLookupString(firstFound));
+    (void)purgeDoPurgeForMethod(Http::METHOD_GET, ksCollapsedVaryCandidate);
+    (void)purgeDoPurgeForMethod(Http::METHOD_HEAD, ksDefault);
+    (void)purgeDoPurgeForMethod(Http::METHOD_HEAD, ksCollapsedVaryCandidate);
 
     if (purgeStatus == Http::scNone)
         purgeStatus = Http::scNotFound;

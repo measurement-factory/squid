@@ -121,6 +121,7 @@ private:
     bool purgeEntry(StoreEntry &, const Http::MethodType, const char *descriptionPrefix = "");
     /// releases both cached GET and HEAD entries
     void purgeDoPurge();
+    bool purgeDoPurgeForMethod(const HttpRequestMethod&, KeyScope keyScope);
     void forgetHit();
     bool blockedHit() const;
     const char *storeLookupString(bool found) const { return found ? "match" : "mismatch"; }
