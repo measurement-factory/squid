@@ -601,7 +601,7 @@ TunnelAdaptationAccessCheck::noteAdaptationAnswer(const Adaptation::Answer &answ
     if (const auto errorDetail = grokFinalAnswer(answer))
         return endHarshly(errorDetail);
 
-    // tell the opposite TunnelSide where to get bytes for writing to its socket
+    // tell TunnelStateData where to get adapted tunneled bytes
     Assure(answer.message);
     Assure(answer.message->body_pipe); 
     sendAnswer(Answer(answer.message));
