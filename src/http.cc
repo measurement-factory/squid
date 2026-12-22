@@ -159,8 +159,8 @@ static StoreEntry *
 findPreviouslyCachedEntry(StoreEntry *newEntry) {
     assert(newEntry->mem_obj);
     return newEntry->mem_obj->request ?
-           storeGetPublicByRequest(newEntry->mem_obj->request.getRaw()) :
-           storeGetPublic(newEntry->mem_obj->storeId(), newEntry->mem_obj->method);
+           storeGetPublicByRequest(newEntry->mem_obj->request.getRaw(), ksDefault) :
+           storeGetPublic(newEntry->mem_obj->storeId(), newEntry->mem_obj->method, ksDefault);
 }
 
 /// Remove an existing public store entry if the incoming response (to be
@@ -241,9 +241,9 @@ httpMaybeRemovePublic(StoreEntry * e, Http::StatusCode status)
      * changed.
      */
     if (e->mem_obj->request)
-        pe = storeGetPublicByRequestMethod(e->mem_obj->request.getRaw(), Http::METHOD_HEAD);
+        pe = storeGetPublicByRequestMethod(e->mem_obj->request.getRaw(), Http::METHOD_HEAD, ksDefault);
     else
-        pe = storeGetPublic(e->mem_obj->storeId(), Http::METHOD_HEAD);
+        pe = storeGetPublic(e->mem_obj->storeId(), Http::METHOD_HEAD, ksDefault);
 
     if (pe != nullptr) {
         assert(e != pe);

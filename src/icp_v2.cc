@@ -154,11 +154,7 @@ ICPState::~ICPState()
 bool
 ICPState::isHit() const
 {
-    auto e = storeGetPublic(url, Http::METHOD_GET);
-
-    if (!e && Config.onoff.collapsed_forwarding) {
-        e = storeGetPublic(url, Http::METHOD_GET, ksCollapsedVaryCandidate);
-    }
+    const auto e = storeGetPublicOrCandidate(url, Http::METHOD_GET);
 
     const auto hit = e && confirmAndPrepHit(*e);
 

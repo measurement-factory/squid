@@ -460,13 +460,19 @@ const char *storeEntryFlags(const StoreEntry *);
 void storeEntryReplaceObject(StoreEntry *, HttpReply *);
 
 /// \ingroup StoreAPI
-StoreEntry *storeGetPublic(const char *uri, const HttpRequestMethod& method, const KeyScope keyScope = ksDefault);
+StoreEntry *storeGetPublic(const char *uri, const HttpRequestMethod& method, const KeyScope keyScope);
 
 /// \ingroup StoreAPI
-StoreEntry *storeGetPublicByRequest(HttpRequest * request, const KeyScope keyScope = ksDefault);
+StoreEntry *storeGetPublicOrCandidate(const char *uri, const HttpRequestMethod&);
 
 /// \ingroup StoreAPI
-StoreEntry *storeGetPublicByRequestMethod(HttpRequest * request, const HttpRequestMethod& method, const KeyScope keyScope = ksDefault);
+StoreEntry *storeGetPublicByRequest(HttpRequest * request, const KeyScope keyScope);
+
+/// \ingroup StoreAPI
+StoreEntry *storeGetPublicOrCandidateByRequest(HttpRequest *);
+
+/// \ingroup StoreAPI
+StoreEntry *storeGetPublicByRequestMethod(HttpRequest * request, const HttpRequestMethod& method, const KeyScope keyScope);
 
 /// \ingroup StoreAPI
 /// Like storeCreatePureEntry(), but also locks the entry and sets entry key.

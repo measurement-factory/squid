@@ -519,6 +519,13 @@ StoreEntry::doAbandon(const char *context)
 }
 
 StoreEntry *
+storeGetPublicOrCandidate(const char *uri, const HttpRequestMethod& method)
+{
+    auto e = storeGetPublic(uri, method, ksDefault);
+    return e ? e : storeGetPublic(uri, method, ksCollapsedVaryCandidate);
+}
+
+StoreEntry *
 storeGetPublic(const char *uri, const HttpRequestMethod& method, const KeyScope keyScope)
 {
     return Store::Root().find(storeKeyPublic(uri, method, keyScope));
@@ -528,6 +535,13 @@ StoreEntry *
 storeGetPublicByRequestMethod(HttpRequest * req, const HttpRequestMethod& method, const KeyScope keyScope)
 {
     return Store::Root().find(storeKeyPublicByRequestMethod(req, method, keyScope));
+}
+
+StoreEntry *
+storeGetPublicOrCandidateByRequest(HttpRequest *req)
+{
+    auto e = storeGetPublicByRequest(req, ksDefault);
+    return e ? e : storeGetPublicByRequest(req, ksCollapsedVaryCandidate);
 }
 
 StoreEntry *
@@ -776,7 +790,7 @@ StoreEntry::adjustVary()
              * to record the new variance key
              */
             request->vary_headers.clear();       /* free old "bad" variance key */
-            if (StoreEntry *pe = storeGetPublic(mem_obj->storeId(), mem_obj->method))
+            if (StoreEntry *pe = storeGetPublic(mem_obj->storeId(), mem_obj->method, ksDefault))
                 pe->release(true);
         }
 

@@ -174,11 +174,7 @@ UrnState::start(HttpRequest * r, StoreEntry * e)
         return;
     }
 
-    auto urlEntry = storeGetPublic(urlres, Http::METHOD_GET);
-
-    if (!urlEntry && Config.onoff.collapsed_forwarding) {
-        urlEntry = storeGetPublic(urlres, Http::METHOD_GET, ksCollapsedVaryCandidate);
-    }
+    auto urlEntry = storeGetPublicOrCandidate(urlres, Http::METHOD_GET);
 
     if (!urlEntry || (urlEntry->hittingRequiresCollapsing() && !startCollapsingOn(*urlEntry, false))) {
         urlres_e = storeCreateEntry(urlres, urlres, RequestFlags(), Http::METHOD_GET);
@@ -414,7 +410,7 @@ urnParseReply(const SBuf &inBuf, const HttpRequestMethod &m)
         list[i].host = xstrdup(uri.host());
         // TODO: Use storeHas() or lock/unlock entry to avoid creating unlocked
         // ones.
-        list[i].flags.cached = storeGetPublic(list[i].url, m) ? 1 : 0;
+        list[i].flags.cached = storeGetPublicOrCandidate(list[i].url, m) ? 1 : 0;
         ++i;
     }
 

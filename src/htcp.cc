@@ -1006,12 +1006,8 @@ htcpSpecifier::checkHit()
         return;
     }
 
-    auto e = storeGetPublicByRequest(checkHitRequest.getRaw());
+    const auto e = storeGetPublicOrCandidateByRequest(checkHitRequest.getRaw());
     StoreEntry *hit = nullptr;
-
-    if (!e && Config.onoff.collapsed_forwarding) {
-        e = storeGetPublicByRequest(checkHitRequest.getRaw(), ksCollapsedVaryCandidate);
-    }
 
     if (!e) {
         debugs(31, 3, "NO; public object not found");
@@ -1075,7 +1071,7 @@ htcpClrStore(const htcpSpecifier::Pointer &s)
     StoreEntry *e = nullptr;
     int released = 0;
     /* Lookup matching entries. This matches both GET and HEAD */
-    while ((e = storeGetPublicByRequest(request.getRaw()))) {
+    while ((e = storeGetPublicOrCandidateByRequest(request.getRaw()))) {
         htcpClrStoreEntry(e);
         ++released;
     }

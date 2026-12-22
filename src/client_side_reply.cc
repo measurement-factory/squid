@@ -549,7 +549,7 @@ clientReplyContext::handleSmpCollapsedRevaliationReply()
         return;
     }
 
-    if (const auto seFresh = storeGetPublicByRequest(http->request)) {
+    if (const auto seFresh = storeGetPublicByRequest(http->request, ksDefault)) {
         // TODO: de-duplicate with processExpired()
 
         debugs(88, 3, "crInitiator successfully updated or replaced");
@@ -950,6 +950,19 @@ clientReplyContext::blockedHit() const
     }
 }
 
+static void
+PurgeEntryByUrl(HttpRequest * req, const HttpRequestMethod m, const char *url, const KeyScope keyScope)
+{
+    const cache_key *key = storeKeyPublic(url, m, keyScope);
+    debugs(88, 5, m << ' ' << url << ' ' << storeKeyText(key));
+#if USE_HTCP
+    neighborsHtcpClear(nullptr, req, m, HTCP_CLR_INVALIDATION);
+#else
+    (void)req;
+#endif
+    Store::Root().evictIfFound(key);
+}
+
 // Purges all entries with a given url
 // TODO: move to SideAgent parent, when we have one
 /*
@@ -961,14 +974,8 @@ purgeEntriesByUrl(HttpRequest * req, const char *url)
 {
     for (HttpRequestMethod m(Http::METHOD_NONE); m != Http::METHOD_ENUM_END; ++m) {
         if (m.respMaybeCacheable()) {
-            const cache_key *key = storeKeyPublic(url, m);
-            debugs(88, 5, m << ' ' << url << ' ' << storeKeyText(key));
-#if USE_HTCP
-            neighborsHtcpClear(nullptr, req, m, HTCP_CLR_INVALIDATION);
-#else
-            (void)req;
-#endif
-            Store::Root().evictIfFound(key);
+            PurgeEntryByUrl(req, m, url, ksDefault);
+            PurgeEntryByUrl(req, m, url, ksCollapsedVaryCandidate);
         }
     }
 }
@@ -1037,7 +1044,7 @@ clientReplyContext::purgeDoPurgeForMethod(const HttpRequestMethod& method, const
         // XXX: performance regression, c_str() reallocates
         SBuf tmp(http->request->effectiveRequestUri());
 
-        if (const auto entry = storeGetPublic(tmp.c_str(), method)) {
+        if (const auto entry = storeGetPublic(tmp.c_str(), method, ksDefault)) {
             if (!purgeEntry(*entry, method.id(), "Vary "))
                 return found;
         }
@@ -1580,7 +1587,7 @@ clientReplyContext::identifyStoreObject()
     // the opposite condition, but the condition itself should be adjusted
     // (e.g., to honor flags.noCache in cache manager requests).
     if (!r->flags.noCache || r->flags.internal) {
-        const auto e = storeGetPublicByRequest(r);
+        const auto e = storeGetPublicOrCandidateByRequest(r);
         identifyFoundObject(e, storeLookupString(bool(e)));
     } else {
         // "external" no-cache requests skip Store lookups
@@ -1598,13 +1605,7 @@ clientReplyContext::identifyFoundObject(StoreEntry *newEntry, const char *detail
     detailStoreLookup(detail);
 
     HttpRequest *r = http->request;
-
-    auto candidateEntry = newEntry;
-    if (!candidateEntry && Config.onoff.collapsed_forwarding) {
-        candidateEntry = storeGetPublicByRequest(http->request, ksCollapsedVaryCandidate);
-    }
-
-    http->storeEntry(candidateEntry);
+    http->storeEntry(newEntry);
     const auto e = http->storeEntry();
 
     /* Release IP-cache entries on reload */
