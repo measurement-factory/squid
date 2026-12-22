@@ -1734,6 +1734,9 @@ bool
 TunnelStateData::doneAll() const
 {
 #if USE_ADAPTATION
+    // XXX: If the return...noConnections() condition further below is true,
+    // then it should not matter whether we are waiting for the adaptation --
+    // there is nothing to adapt in that case!
     if (client.adaptationAccessWait || server.adaptationAccessWait)
         return false;
 #endif
