@@ -258,7 +258,7 @@ public:
         /// Does not inform a connection closure callback given to initConnection().
         /// Terminates adaptationAccessWait (if any).
         /// Does nothing if the connection is already closed.
-        /// \prec !writer
+        /// \pre !writer
         void closeSilently(ResetWhenClosing);
 
         /// whether all previously buffered bytes have been consumed and no new
@@ -281,6 +281,17 @@ public:
         void setDelayId(DelayId const &);
 #endif
 
+        /// Consumes and starts writing all the buffered bytes into the socket.
+        /// Does nothing if the buffer is empty.
+        /// \sa writerCallback
+        void writeAll();
+
+        /// Writes the given bytes into the socket, absorbing MemBuf memory.
+        /// Except when writing CONNECT responses, external callers should use writeAll() instead.
+        /// \pre bytes.wasStolen() is false
+        /// \post bytes.wasStolen() is true
+        void write(MemBuf &bytes, AsyncCall::Pointer &);
+
         void error(int const xerrno);
         int debugLevelForError(int const xerrno) const;
 
@@ -294,7 +305,10 @@ public:
         const char * const side;
 
         char *buf;
+
+        IOCB *writerCallback = nullptr; ///< owner function for making `writer` callbacks
         AsyncCall::Pointer writer; ///< pending Comm::Write callback
+
         uint64_t *size_ptr;      /* pointer to size in an ConnStateData for logging */
 
         Comm::ConnectionPointer conn;    ///< The currently connected connection.
@@ -435,11 +449,11 @@ private:
     void swanSong() override;
 
     /* BodyProducer API */
-    void noteMoreBodySpaceAvailable(RefCount<BodyPipe>) override { Assure(!"XXX: implement me"); }
+    void noteMoreBodySpaceAvailable(RefCount<BodyPipe>) override;
     void noteBodyConsumerAborted(RefCount<BodyPipe>) override { Assure(!"XXX: implement me"); }
 
     /* BodyConsumer API */
-    void noteMoreBodyDataAvailable(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+    void noteMoreBodyDataAvailable(BodyPipe::Pointer) override;
     void noteBodyProductionEnded(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
     void noteBodyProducerAborted(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
 
@@ -870,6 +884,9 @@ TunnelStateData::TunnelStateData(ClientHttpRequest *clientRequest) :
     client.produceFor(BodyPipe::Pointer::Make(this));
     server.produceFor(BodyPipe::Pointer::Make(this));
 
+    client.writerCallback = WriteClientDone;
+    server.writerCallback = WriteServerDone;
+
     client.initConnection(clientRequest->getConn()->clientConnection, tunnelClientClosed, "tunnelClientClosed", this);
 
     AsyncCall::Pointer timeoutCall = commCbCall(5, 4, "tunnelTimeout",
@@ -1215,10 +1232,65 @@ TunnelStateData::keepGoingAfterRead(size_t len, Comm::Flag errcode, int xerrno, 
 void
 TunnelStateData::copy(size_t len, Connection &from, Connection &to, IOCB *completion)
 {
-    debugs(26, 3, "Schedule Write");
-    AsyncCall::Pointer call = commCbCall(5,5, "TunnelBlindCopyWriteHandler",
-                                         CommIoCbPtrFun(completion, this));
-    to.write(from.buf, len, call, nullptr);
+    (void)to; // XXX
+    (void)completion; // XXX
+
+    Assure(from.len >= 0); // to make the cast below safe (XXX: duplicates Assure below)
+    Assure(len == size_t(from.len)); // TODO: Remove unnecessary parameter OR update from.len here!
+
+    Assure(from.bytesDestination);
+    const auto putSize = from.bytesDestination->putMoreData(from.buf, from.len);
+    Assure(from.len >= 0); // TODO: Use size_t for Connection::len.
+    Assure(putSize == size_t(from.len)); // XXX: Do not read more bytes than we can put here
+    from.len = 0;
+    // bytesDestination consumer will get a noteMoreBodyDataAvailable() call
+}
+
+void
+TunnelStateData::noteMoreBodyDataAvailable(BodyPipe::Pointer bp)
+{
+    const auto gotBytesForWritingToClient = (client.bytesSource == bp);
+    auto &side = gotBytesForWritingToClient ? client : server;
+    side.writeAll();
+}
+
+void
+TunnelStateData::noteMoreBodySpaceAvailable(BodyPipe::Pointer bp)
+{
+    if (const auto gotSpaceForReadingFromClient = (client.bytesDestination == bp))
+        copyClientBytes();
+    else
+        copyServerBytes();
+}
+
+void
+TunnelStateData::Connection::writeAll()
+{
+    if (writer) {
+        debugs(26, 7, "already writing: " << writer);
+        return;
+    }
+
+    if (!bytesSource) {
+        debugs(26, 7, "still waiting for the source of writeable bytes");
+        return;
+    }
+
+    MemBuf bytes;
+    if (!bytesSource->getMoreData(bytes)) {
+        debugs(26, 7, "nothing to write");
+        return;
+    }
+
+    const auto callbackName = (writerCallback == &TunnelStateData::WriteClientDone) ? "TunnelStateData::WriteClientDone" : "TunnelStateData::WriteServerDone";
+    AsyncCall::Pointer callback = commCbCall(5, 5, callbackName, CommIoCbPtrFun(writerCallback, owner_));
+    write(bytes, callback);
+}
+
+void
+TunnelStateData::Connection::write(MemBuf &bytes, AsyncCall::Pointer &callback)
+{
+    Comm::Write(conn, &bytes, callback);
 }
 
 /* Writes data from the client buffer to the server side */
@@ -1284,14 +1356,10 @@ TunnelStateData::WriteClientDone(const Comm::ConnectionPointer &, char *buf, siz
 void
 TunnelStateData::Connection::dataSent(size_t amount)
 {
-    debugs(26, 3, "len=" << len << " - amount=" << amount);
-    assert(amount == (size_t)len);
-    len =0;
+    debugs(26, 3, "amount=" << amount);
     /* increment total object size */
-
     if (size_ptr)
         *size_ptr += amount;
-
 }
 
 void
@@ -1377,10 +1445,7 @@ TunnelStateData::writeClientDone(char *, size_t len, Comm::Flag flag, int xerrno
         return;
     }
 
-    CbcPointer<TunnelStateData> safetyLock(this);   /* ??? should be locked by the caller... */
-
-    if (cbdataReferenceValid(this))
-        copyServerBytes();
+    client.writeAll();
 }
 
 static void
@@ -1690,7 +1755,7 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
     // bytes that we want to write to the server.
     Assure(Comm::IsConnOpen(client.conn));
 
-    copyClientBytes(); // in case writes were waiting for the adaptation layer
+    client.writeAll(); // in case writes were paused by client.adaptationAccessWait
 }
 
 void
@@ -1761,7 +1826,7 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Ans
     // bytes that we want to write to the client.
     Assure(Comm::IsConnOpen(server.conn));
 
-    copyServerBytes(); // in case writes were waiting for the adaptation layer
+    server.writeAll(); // in case writes were paused by server.adaptationAccessWait
 }
 
 #endif /* USE_ADAPTATION */
