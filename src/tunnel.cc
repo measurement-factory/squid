@@ -1758,7 +1758,7 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
     // bytes that we want to write to the server.
     Assure(Comm::IsConnOpen(client.conn));
 
-    client.writeAll(); // in case writes were paused by client.adaptationAccessWait
+    client.writeAll(); // in case writes were paused by !client.bytesSource
 }
 
 void
@@ -1829,7 +1829,7 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Ans
     // bytes that we want to write to the client.
     Assure(Comm::IsConnOpen(server.conn));
 
-    server.writeAll(); // in case writes were paused by server.adaptationAccessWait
+    server.writeAll(); // in case writes were paused by !server.bytesSource
 }
 
 #endif /* USE_ADAPTATION */
