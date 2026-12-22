@@ -1757,8 +1757,6 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
     // we do not want copyClientBytes() to read, but may still have prefetched
     // bytes that we want to write to the server.
     Assure(Comm::IsConnOpen(client.conn));
-
-    client.writeAll(); // in case writes were paused by !client.bytesSource
 }
 
 void
@@ -1828,8 +1826,6 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Ans
     // we do not want copyServerBytes() to read, but may still have prefetched
     // bytes that we want to write to the client.
     Assure(Comm::IsConnOpen(server.conn));
-
-    server.writeAll(); // in case writes were paused by !server.bytesSource
 }
 
 #endif /* USE_ADAPTATION */
