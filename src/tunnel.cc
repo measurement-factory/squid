@@ -1546,15 +1546,6 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
 void
 TunnelStateData::copyClientBytes()
 {
-#if USE_ADAPTATION
-    if (client.adaptationAccessWait) {
-        // XXX: We should only pause _writing_, which, in this context, happens
-        // _inside_ the copy() call below Everything else, including moving
-        // prefetched data and reading new bytes, should continue to happen.
-        debugs(26, 5, "waiting for REQMOD adaptation_access check");
-        return;
-    }
-#endif
     if (preReadClientData.length()) {
         debugs(26, 7, "pre-read bytes: " << preReadClientData.length());
         size_t copyBytes = preReadClientData.length() > SQUID_TCP_SO_RCVBUF ? SQUID_TCP_SO_RCVBUF : preReadClientData.length();
@@ -1570,15 +1561,6 @@ TunnelStateData::copyClientBytes()
 void
 TunnelStateData::copyServerBytes()
 {
-#if USE_ADAPTATION
-    if (server.adaptationAccessWait) {
-        // XXX: We should only pause _writing_, which, in this context, happens
-        // _inside_ the copy() call below Everything else, including moving
-        // prefetched data and reading new bytes, should continue to happen.
-        debugs(26, 5, "waiting for RESPMOD adaptation_access check");
-        return;
-    }
-#endif
     if (preReadServerData.length()) {
         debugs(26, 7, "pre-read bytes: " << preReadServerData.length());
         size_t copyBytes = preReadServerData.length() > SQUID_TCP_SO_RCVBUF ? SQUID_TCP_SO_RCVBUF : preReadServerData.length();
