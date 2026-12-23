@@ -950,6 +950,7 @@ clientReplyContext::blockedHit() const
     }
 }
 
+// purges a single entry with a given url
 static void
 PurgeEntryByUrl(HttpRequest * req, const HttpRequestMethod m, const char *url, const KeyScope keyScope)
 {
