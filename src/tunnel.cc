@@ -829,14 +829,6 @@ void
 TunnelStateData::deleteThis()
 {
     assert(noConnections());
-    // ConnStateData pipeline should contain the CONNECT we are performing
-    // but it may be invalid already (bug 4392)
-    if (const auto h = http.valid()) {
-        if (const auto c = h->getConn())
-            if (const auto ctx = c->pipeline.front())
-                ctx->finished();
-    }
-
     Assure(doneAll());
     if (!inCall) {
         // until all our callbacks are AsyncJob callbacks
@@ -1743,6 +1735,28 @@ TunnelStateData::start()
 void
 TunnelStateData::swanSong()
 {
+    client.closeSilently(ResetWhenClosing::on);
+    server.closeSilently(ResetWhenClosing::on);
+
+    // XXX: Current code does not distinguish successful tunnel end from the
+    // following two known and other special tunnel-killing events. Hence, we do
+    // not access-log errors when such special conditions do happen.
+    //
+    // * callException(): The job is terminated by throwing an exception.
+    // * handleStopRequest(): The job is terminated by an external force.
+    //
+    // We can and probably should add event-specific error logging code (TODO),
+    // but that "create an error in each error event handler" approach will miss
+    // unknown (i.e. "other") events. We need to mark successful end somehow!
+
+    // ConnStateData pipeline should contain the CONNECT we are performing
+    // but it may be invalid already (bug 4392)
+    if (const auto h = http.valid()) {
+        if (const auto c = h->getConn())
+            if (const auto ctx = c->pipeline.front())
+                ctx->finished();
+    }
+
     BodyConsumer::swanSong();
     BodyProducer::swanSong();
 }
