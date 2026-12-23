@@ -316,6 +316,10 @@ public:
         Comm::ConnectionPointer conn;    ///< The currently connected connection.
         uint8_t delayedLoops; ///< how many times a read on this connection has been postponed.
 
+        /// Raw bytes discovered before we started reading the tunnel (e.g.,
+        /// they can be CONNECT request or CONNECT response parsing leftovers).
+        SBuf preReadBytes;
+
         bool dirty; ///< whether write() has been called (at least once)
 
         bool receivedEof = false; ///< whether read() has returned zero bytes
@@ -351,8 +355,6 @@ public:
     Connection client, server;
     int *status_ptr;        ///< pointer for logging HTTP status
 
-    SBuf preReadClientData;
-    SBuf preReadServerData;
     time_t startTime; ///< object creation time, before any peer selection/connection attempts
     ResolvedPeersPointer destinations; ///< paths for forwarding the request
     bool destinationsFound; ///< At least one candidate path found
@@ -1528,8 +1530,9 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
         return;
     }
 
-    if (!preReadClientData.isEmpty()) { // XXX: Or preReadServerData; use from.preReadBytes!
-        debugs(26, 5, "must drain pre-read bytes first: " << preReadClientData.length());
+    if (!from.preReadBytes.isEmpty()) {
+        debugs(26, 5, "must drain pre-read bytes first: " << from.preReadBytes.length());
+        // XXX: Who will drain those bytes?
         return;
     }
 
@@ -1574,7 +1577,13 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
 void
 TunnelStateData::copyClientBytes()
 {
+    // XXX: copyServerBytes() duplicates our code, with similar TODOs and XXXs
+    auto &preReadClientData = client.preReadBytes; // TODO: Remove this diff reducer
     if (preReadClientData.length()) {
+        // XXX: This synchronous code is too dangerous because a caller may
+        // proceed after copyClientBytes(), incorrectly relying on any reading
+        // to be done asynchronously (and, hence, not destroying `this` or
+        // triggering other actions that may conflict with caller's actions)!
         debugs(26, 7, "pre-read bytes: " << preReadClientData.length());
         size_t copyBytes = preReadClientData.length() > SQUID_TCP_SO_RCVBUF ? SQUID_TCP_SO_RCVBUF : preReadClientData.length();
         memcpy(client.buf, preReadClientData.rawContent(), copyBytes);
@@ -1589,6 +1598,8 @@ TunnelStateData::copyClientBytes()
 void
 TunnelStateData::copyServerBytes()
 {
+    // See copyClientBytes() for TODOs and XXXs
+    auto &preReadServerData = server.preReadBytes;
     if (preReadServerData.length()) {
         debugs(26, 7, "pre-read bytes: " << preReadServerData.length());
         size_t copyBytes = preReadServerData.length() > SQUID_TCP_SO_RCVBUF ? SQUID_TCP_SO_RCVBUF : preReadServerData.length();
@@ -1625,7 +1636,7 @@ tunnelStartShoveling(TunnelStateData *tunnelState)
 #if USE_ADAPTATION
         tunnelState->startAdaptationAccessCheck();
 #endif
-        // XXX: Server bytes received before shoveling are in preReadServerData, so server.len is 0 here.
+        // XXX: Server bytes received before shoveling are in server.preReadBytes, so server.len is 0 here.
         Assure(!tunnelState->server.len);
         if (!tunnelState->server.len)
             tunnelState->copyServerBytes();
@@ -1639,7 +1650,7 @@ tunnelStartShoveling(TunnelStateData *tunnelState)
         if (tunnelState->http.valid() && tunnelState->http->getConn() && !tunnelState->http->getConn()->inBuf.isEmpty()) {
             SBuf * const in = &tunnelState->http->getConn()->inBuf;
             debugs(26, DBG_DATA, "Tunnel client PUSH Payload: \n" << *in << "\n----------");
-            tunnelState->preReadClientData.append(*in);
+            tunnelState->client.preReadBytes.append(*in);
             in->consume(); // ConnStateData buffer accounting after the shuffle.
         }
         tunnelState->copyClientBytes();
@@ -1894,7 +1905,7 @@ TunnelStateData::tunnelEstablishmentDone(Http::TunnelerAnswer &answer)
     if (!sawProblem) {
         assert(answer.positive()); // paranoid
         // copy any post-200 OK bytes to our buffer
-        preReadServerData = answer.leftovers;
+        server.preReadBytes = answer.leftovers;
         notePeerReadyToShovel(answer.conn);
         return;
     }
@@ -2475,7 +2486,7 @@ switchToTunnel(HttpRequest *request, const Comm::ConnectionPointer &clientConn, 
     else
         request->prepForDirect();
 
-    tunnelState->preReadServerData = preReadServerData;
+    tunnelState->server.preReadBytes = preReadServerData;
 
     AsyncJob::Start(tunnelState);
 }
