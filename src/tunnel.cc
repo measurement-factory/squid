@@ -1530,11 +1530,10 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
         return;
     }
 
-    if (!from.preReadBytes.isEmpty()) {
-        debugs(26, 5, "must drain pre-read bytes first: " << from.preReadBytes.length());
-        // XXX: Who will drain those bytes?
-        return;
-    }
+    // There are only two copyRead() callers (for each tunnel direction):
+    // * copyClientBytes() does not call copyRead() with from.preReadBytes.
+    // * tunnelDelayedClientRead() is not reached until after this assertion.
+    Assure(from.preReadBytes.isEmpty());
 
     if (from.len) {
         // Positive from.len implies that we failed to consume some of the
