@@ -1267,18 +1267,18 @@ void
 TunnelStateData::Connection::writeAll()
 {
     if (writer) {
-        debugs(26, 7, "already writing: " << writer);
+        debugs(26, 5, "already writing: " << writer);
         return;
     }
 
     if (!bytesSource) {
-        debugs(26, 7, "still waiting for the source of writeable bytes");
+        debugs(26, 5, "still waiting for the source of writeable bytes");
         return;
     }
 
     MemBuf bytes;
     if (!bytesSource->getMoreData(bytes)) {
-        debugs(26, 7, "nothing to write");
+        debugs(26, 5, "nothing to write");
         return;
     }
 
