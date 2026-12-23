@@ -306,6 +306,8 @@ public:
 
         char *buf;
 
+        AsyncCall::Pointer reader; ///< pending comm_read callback
+
         IOCB *writerCallback = nullptr; ///< owner function for making `writer` callbacks
         AsyncCall::Pointer writer; ///< pending Comm::Write callback
 
@@ -1086,6 +1088,7 @@ TunnelStateData::readServer(char *, size_t len, Comm::Flag errcode, int xerrno)
 {
     debugs(26, 3, server << ", read " << len << " bytes, err=" << errcode);
     server.delayedLoops=0;
+    client.reader = nullptr;
 
     /*
      * Bail out early on Comm::ERR_CLOSING
@@ -1152,6 +1155,7 @@ TunnelStateData::readClient(char *, size_t len, Comm::Flag errcode, int xerrno)
 {
     debugs(26, 3, client << ", read " << len << " bytes, err=" << errcode);
     client.delayedLoops=0;
+    client.reader = nullptr;
 
     /*
      * Bail out early on Comm::ERR_CLOSING
@@ -1514,6 +1518,31 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
 {
     debugs(26, 5, "from=" << from << "; writing to=" << to);
 
+    if (from.reader) {
+        debugs(26, 5, "already reading");
+        return;
+    }
+
+    if (from.readPending) {
+        debugs(26, 5, "delayed by delay pools");
+        return;
+    }
+
+    if (!preReadClientData.isEmpty()) { // XXX: Or preReadServerData; use from.preReadBytes!
+        debugs(26, 5, "must drain pre-read bytes first: " << preReadClientData.length());
+        return;
+    }
+
+    if (from.len) {
+        // Positive from.len implies that we failed to consume some of the
+        // from.buf bytes after copying pre-read bytes or after the last read.
+        // That can only happen when the bytesDestination body pipe was full at
+        // that time. We still may be able to read more into from.buf, but we
+        // simplify by only reading into an empty buffer.
+        debugs(26, 5, "must drain body pipe first: " << from.len << " + " << from.bytesDestination);
+        return;
+    }
+
     assert(from.len == 0);
 
     // Stop reading from source if the destination is gone. This both increases
@@ -1538,9 +1567,8 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
         return;
     }
 
-    AsyncCall::Pointer call = commCbCall(5,4, "TunnelBlindCopyReadHandler",
-                                         CommIoCbPtrFun(completion, this));
-    comm_read(from.conn, from.buf, bw, call);
+    from.reader = commCbCall(5,4, "TunnelBlindCopyReadHandler", CommIoCbPtrFun(completion, this));
+    comm_read(from.conn, from.buf, bw, from.reader);
 }
 
 void
