@@ -296,8 +296,7 @@ public:
         int debugLevelForError(int const xerrno) const;
 
         void dataSent (size_t amount);
-        /// writes 'b' buffer, setting the 'writer' member to 'callback'.
-        void write(const char *b, int size, AsyncCall::Pointer &callback, FREE * free_func);
+
         int len;
 
         /// The role of the agent we are communicating with.
@@ -1293,12 +1292,6 @@ TunnelStateData::Connection::writeAll()
     write(bytes, callback);
 }
 
-void
-TunnelStateData::Connection::write(MemBuf &bytes, AsyncCall::Pointer &callback)
-{
-    Comm::Write(conn, &bytes, callback);
-}
-
 /* Writes data from the client buffer to the server side */
 void
 TunnelStateData::WriteServerDone(const Comm::ConnectionPointer &, char *buf, size_t len, Comm::Flag flag, int xerrno, void *data)
@@ -1369,11 +1362,11 @@ TunnelStateData::Connection::dataSent(size_t amount)
 }
 
 void
-TunnelStateData::Connection::write(const char *b, int size, AsyncCall::Pointer &callback, FREE * free_func)
+TunnelStateData::Connection::write(MemBuf &bytes, AsyncCall::Pointer &callback)
 {
     writer = callback;
     dirty = true;
-    Comm::Write(conn, b, size, callback, free_func);
+    Comm::Write(conn, &bytes, callback);
 }
 
 template <typename Method>
@@ -1936,7 +1929,7 @@ TunnelStateData::notePeerReadyToShovel(const Comm::ConnectionPointer &conn)
                                              CommIoCbPtrFun(tunnelConnectedWriteDone, this));
         al->reply = HttpReply::MakeConnectionEstablished();
         const auto mb = al->reply->pack();
-        client.write(mb->content(), mb->contentSize(), call, mb->freeFunc());
+        client.write(*mb, call);
         delete mb;
     }
 }
