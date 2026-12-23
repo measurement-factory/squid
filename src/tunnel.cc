@@ -330,6 +330,7 @@ public:
 
         BodyPipe::Pointer bytesSource; ///< where to get bytes for writing to our socket
         BodyPipe::Pointer bytesDestination; ///< where to put bytes that were read from our socket
+        BodyPipe::Pointer bytesDestinationActive; ///< bytesDestination while we are producing and nil at other times
 
 #if USE_DELAY_POOLS
 
@@ -457,7 +458,7 @@ private:
 
     /* BodyConsumer API */
     void noteMoreBodyDataAvailable(BodyPipe::Pointer) override;
-    void noteBodyProductionEnded(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+    void noteBodyProductionEnded(BodyPipe::Pointer) override { Assure(!"XXX: implement me; call sendEof() if exhausted"); }
     void noteBodyProducerAborted(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
 
 #if USE_ADAPTATION
@@ -922,8 +923,8 @@ TunnelStateData::Connection::Connection(const char * const aSide, TunnelStateDat
 
 TunnelStateData::Connection::~Connection()
 {
-    if (bytesDestination)
-        owner_->stopProducingFor(bytesDestination, false);
+    if (bytesDestinationActive)
+        owner_->stopProducingFor(bytesDestinationActive, false);
 
     if (bytesSource)
         owner_->stopConsumingFrom(bytesSource);
@@ -1213,7 +1214,6 @@ TunnelStateData::keepGoingAfterRead(size_t len, Comm::Flag errcode, int xerrno, 
 
     if (len == 0) {
         from.noteEof();
-        to.sendEof();
         // We are now done with the from->to unidirectional read->write "pipe".
         // Wait for the opposite to->from "pipe" to finish (or quit if it has).
         if (to.exhausted())
@@ -1243,12 +1243,12 @@ TunnelStateData::copy(size_t len, Connection &from, Connection &to, IOCB *comple
     Assure(from.len >= 0); // to make the cast below safe (XXX: duplicates Assure below)
     Assure(len == size_t(from.len)); // TODO: Remove unnecessary parameter OR update from.len here!
 
-    Assure(from.bytesDestination);
-    const auto putSize = from.bytesDestination->putMoreData(from.buf, from.len);
+    Assure(from.bytesDestinationActive);
+    const auto putSize = from.bytesDestinationActive->putMoreData(from.buf, from.len);
     Assure(from.len >= 0); // TODO: Use size_t for Connection::len.
     Assure(putSize == size_t(from.len)); // XXX: Do not read more bytes than we can put here
     from.len = 0;
-    // bytesDestination consumer will get a noteMoreBodyDataAvailable() call
+    // bytesDestinationActive consumer will get a noteMoreBodyDataAvailable() call
 }
 
 void
@@ -1262,10 +1262,12 @@ TunnelStateData::noteMoreBodyDataAvailable(BodyPipe::Pointer bp)
 void
 TunnelStateData::noteMoreBodySpaceAvailable(BodyPipe::Pointer bp)
 {
-    if (const auto gotSpaceForReadingFromClient = (client.bytesDestination == bp))
+    if (client.bytesDestinationActive == bp) {
         copyClientBytes();
-    else
+    } else {
+        Assure(server.bytesDestinationActive == bp);
         copyServerBytes();
+    }
 }
 
 void
@@ -1399,6 +1401,8 @@ TunnelStateData::Connection::noteEof()
     // no commStartHalfClosedMonitor() because we expect to write to this
     // potentially half-closed connection and/or close it when the other side of
     // the tunnel is exhausted()
+    owner_->stopProducingFor(bytesDestinationActive, true);
+    Assure(bytesDestination); // may be needed if this EOF came before the adaptation decision
 }
 
 void
@@ -1781,6 +1785,8 @@ TunnelStateData::Connection::produceFor(const BodyPipe::Pointer &destination)
     Assure(destination->stillProducing(owner_));
     Assure(!bytesDestination);
     bytesDestination = destination;
+    Assure(!bytesDestinationActive);
+    bytesDestinationActive = bytesDestination;
 }
 
 void
