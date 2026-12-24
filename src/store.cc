@@ -801,7 +801,7 @@ StoreEntry::adjustVary()
 
     // TODO: storeGetPublic() calls below may create unlocked entries.
     // We should add/use storeHas() API or lock/unlock those entries.
-    if (!mem_obj->vary_headers.isEmpty() && !Store::Root().find(storeKeyPublic(mem_obj->storeId(), mem_obj->method))) {
+    if (!mem_obj->vary_headers.isEmpty() && && !storeGetPublic(mem_obj->storeId(), mem_obj->method, ksDefault)) {
         /* Create "vary" base object */
         StoreEntry *pe = storeCreateEntry(mem_obj->storeId(), mem_obj->logUri(), request->flags, request->method);
         // XXX: storeCreateEntry() already tries to make `pe` public under
