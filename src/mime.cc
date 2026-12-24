@@ -360,7 +360,7 @@ MimeIcon::load()
     if (type == nullptr)
         fatal("Unknown icon format while reading mime.conf\n");
 
-    if (const auto e = storeGetPublic(url_, Http::METHOD_GET)) {
+    if (const auto e = storeGetPublic(url_, Http::METHOD_GET, ksDefault)) {
         // do not overwrite an already stored icon
         e->abandon(__func__);
         return;

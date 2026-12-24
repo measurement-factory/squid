@@ -549,7 +549,7 @@ clientReplyContext::handleSmpCollapsedRevaliationReply()
         return;
     }
 
-    if (const auto seFresh = storeGetPublicByRequest(http->request)) {
+    if (const auto seFresh = storeGetPublicByRequest(http->request, ksDefault)) {
         // TODO: de-duplicate with processExpired()
 
         debugs(88, 3, "crInitiator successfully updated or replaced");
@@ -950,6 +950,20 @@ clientReplyContext::blockedHit() const
     }
 }
 
+// purges a single entry with a given url
+static void
+PurgeEntryByUrl(HttpRequest * req, const HttpRequestMethod m, const char *url, const KeyScope keyScope)
+{
+    const cache_key *key = storeKeyPublic(url, m, keyScope);
+    debugs(88, 5, m << ' ' << url << ' ' << storeKeyText(key));
+#if USE_HTCP
+    neighborsHtcpClear(nullptr, req, m, HTCP_CLR_INVALIDATION);
+#else
+    (void)req;
+#endif
+    Store::Root().evictIfFound(key);
+}
+
 // Purges all entries with a given url
 // TODO: move to SideAgent parent, when we have one
 /*
@@ -961,14 +975,8 @@ purgeEntriesByUrl(HttpRequest * req, const char *url)
 {
     for (HttpRequestMethod m(Http::METHOD_NONE); m != Http::METHOD_ENUM_END; ++m) {
         if (m.respMaybeCacheable()) {
-            const cache_key *key = storeKeyPublic(url, m);
-            debugs(88, 5, m << ' ' << url << ' ' << storeKeyText(key));
-#if USE_HTCP
-            neighborsHtcpClear(nullptr, req, m, HTCP_CLR_INVALIDATION);
-#else
-            (void)req;
-#endif
-            Store::Root().evictIfFound(key);
+            PurgeEntryByUrl(req, m, url, ksDefault);
+            PurgeEntryByUrl(req, m, url, ksCollapsedVaryCandidate);
         }
     }
 }
@@ -1012,12 +1020,12 @@ clientReplyContext::purgeRequest()
 }
 
 void
-clientReplyContext::purgeDoPurge()
+clientReplyContext::purgeDoPurgeForMethod(const HttpRequestMethod& method, const KeyScope keyScope, bool &found, bool &errorFlag)
 {
-    auto firstFound = false;
-    if (const auto entry = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET)) {
+    if (const auto entry = storeGetPublicByRequestMethod(http->request, method, keyScope)) {
         // special entries are only METHOD_GET entries without variance
-        if (EBIT_TEST(entry->flags, ENTRY_SPECIAL)) {
+        if (method == Http::METHOD_GET && EBIT_TEST(entry->flags, ENTRY_SPECIAL)) {
+            errorFlag = true;
             http->updateLoggingTags(LOG_TCP_DENIED);
             const auto err = clientBuildError(ERR_ACCESS_DENIED, Http::scForbidden, nullptr,
                                               http->getConn(), http->request, http->al);
@@ -1025,15 +1033,8 @@ clientReplyContext::purgeDoPurge()
             entry->abandon(__func__);
             return;
         }
-        firstFound = true;
+        found = true;
         if (!purgeEntry(*entry, Http::METHOD_GET))
-            return;
-    }
-
-    detailStoreLookup(storeLookupString(firstFound));
-
-    if (const auto entry = storeGetPublicByRequestMethod(http->request, Http::METHOD_HEAD)) {
-        if (!purgeEntry(*entry, Http::METHOD_HEAD))
             return;
     }
 
@@ -1043,16 +1044,27 @@ clientReplyContext::purgeDoPurge()
         // XXX: performance regression, c_str() reallocates
         SBuf tmp(http->request->effectiveRequestUri());
 
-        if (const auto entry = storeGetPublic(tmp.c_str(), Http::METHOD_GET)) {
-            if (!purgeEntry(*entry, Http::METHOD_GET, "Vary "))
-                return;
-        }
-
-        if (const auto entry = storeGetPublic(tmp.c_str(), Http::METHOD_HEAD)) {
-            if (!purgeEntry(*entry, Http::METHOD_HEAD, "Vary "))
-                return;
-        }
+        if (const auto entry = storeGetPublic(tmp.c_str(), method, ksDefault))
+            (void)purgeEntry(*entry, method.id(), "Vary ");
     }
+}
+
+void
+clientReplyContext::purgeDoPurge()
+{
+    bool error = false;
+    bool firstFound = false;
+    bool found = false;
+
+    purgeDoPurgeForMethod(Http::METHOD_GET, ksDefault, firstFound, error);
+    purgeDoPurgeForMethod(Http::METHOD_GET, ksCollapsedVaryCandidate, found, error);
+    purgeDoPurgeForMethod(Http::METHOD_HEAD, ksDefault, found, error);
+    purgeDoPurgeForMethod(Http::METHOD_HEAD, ksCollapsedVaryCandidate, found, error);
+
+    if (error)
+        return;
+
+    detailStoreLookup(storeLookupString(firstFound));
 
     if (purgeStatus == Http::scNone)
         purgeStatus = Http::scNotFound;
@@ -1077,7 +1089,7 @@ clientReplyContext::purgeDoPurge()
 bool
 clientReplyContext::purgeEntry(StoreEntry &entry, const Http::MethodType methodType, const char *descriptionPrefix)
 {
-    debugs(88, 4, descriptionPrefix << Http::MethodStr(methodType) << " '" << entry.url() << "'" );
+    debugs(88, 4, descriptionPrefix << Http::MethodStr(methodType) << " '" << entry << "'" );
 #if USE_HTCP
     neighborsHtcpClear(&entry, http->request, HttpRequestMethod(methodType), HTCP_CLR_PURGE);
 #endif
@@ -1579,7 +1591,7 @@ clientReplyContext::identifyStoreObject()
     // the opposite condition, but the condition itself should be adjusted
     // (e.g., to honor flags.noCache in cache manager requests).
     if (!r->flags.noCache || r->flags.internal) {
-        const auto e = storeGetPublicByRequest(r);
+        const auto e = storeGetPublicOrCandidateByRequest(r);
         identifyFoundObject(e, storeLookupString(bool(e)));
     } else {
         // "external" no-cache requests skip Store lookups

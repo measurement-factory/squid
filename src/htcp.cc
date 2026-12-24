@@ -1006,7 +1006,7 @@ htcpSpecifier::checkHit()
         return;
     }
 
-    const auto e = storeGetPublicByRequest(checkHitRequest.getRaw());
+    const auto e = storeGetPublicOrCandidateByRequest(checkHitRequest.getRaw());
     StoreEntry *hit = nullptr;
 
     if (!e) {
@@ -1071,7 +1071,7 @@ htcpClrStore(const htcpSpecifier::Pointer &s)
     StoreEntry *e = nullptr;
     int released = 0;
     /* Lookup matching entries. This matches both GET and HEAD */
-    while ((e = storeGetPublicByRequest(request.getRaw()))) {
+    while ((e = storeGetPublicOrCandidateByRequest(request.getRaw()))) {
         htcpClrStoreEntry(e);
         ++released;
     }

@@ -273,7 +273,7 @@ peerDigestRequest(PeerDigest * pd)
     /* the rest is based on clientReplyContext::processExpired() */
     req->flags.refresh = true;
 
-    old_e = fetch->old_entry = storeGetPublicByRequest(req);
+    old_e = fetch->old_entry = storeGetPublicOrCandidateByRequest(req);
 
     // XXX: Missing a hittingRequiresCollapsing() && startCollapsingOn() check.
     if (old_e) {

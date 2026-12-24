@@ -193,7 +193,7 @@ TestRock::addEntry(const int i)
 StoreEntry *
 TestRock::getEntry(const int i)
 {
-    return storeGetPublic(storeId(i), Http::METHOD_GET);
+    return storeGetPublic(storeId(i), Http::METHOD_GET, ksDefault);
 }
 
 void
