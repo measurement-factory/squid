@@ -1082,7 +1082,7 @@ TunnelStateData::readServer(char *, size_t len, Comm::Flag errcode, int xerrno)
 {
     debugs(26, 3, server << ", read " << len << " bytes, err=" << errcode);
     server.delayedLoops=0;
-    client.reader = nullptr;
+    server.reader = nullptr;
 
     /*
      * Bail out early on Comm::ERR_CLOSING
