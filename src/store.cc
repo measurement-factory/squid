@@ -1735,8 +1735,15 @@ StoreEntry::storeErrorResponse(HttpReply *reply)
     replaceHttpReply(HttpReplyPointer(reply));
     flush();
     completeSuccessfully("replaceHttpReply() stored the entire error");
-    negativeCache();
-    hideFromNewcomers();
+
+#if USE_HTTP_VIOLATIONS
+    if (Config.negativeTtl > 0)
+        cacheNegatively();
+    else
+#else
+    releaseRequest(true);
+#endif
+
     unlock("StoreEntry::storeErrorResponse");
 }
 
