@@ -46,6 +46,7 @@
 #include "proxyp/Header.h"
 #include "ResolvedPeers.h"
 #include "sbuf/SBuf.h"
+#include "sbuf/Stream.h"
 #include "security/BlindPeerConnector.h"
 #include "SquidConfig.h"
 #include "StatCounters.h"
@@ -271,7 +272,8 @@ public:
         /// reacts to a successful zero-size read(2)
         void noteEof();
 
-        /// initiates signalling our peer (if any) that we will not write to this connection
+        /// Initiates signalling our peer (if any) that we will not write to
+        /// this connection. Does nothing on subsequent calls.
         void sendEof();
 
         int bytesWanted(int lower=0, int upper = INT_MAX) const;
@@ -451,6 +453,7 @@ private:
     void start() override;
     bool doneAll() const override;
     void swanSong() override;
+    const char *status() const override;
 
     /* BodyProducer API */
     void noteMoreBodySpaceAvailable(RefCount<BodyPipe>) override;
@@ -458,7 +461,7 @@ private:
 
     /* BodyConsumer API */
     void noteMoreBodyDataAvailable(BodyPipe::Pointer) override;
-    void noteBodyProductionEnded(BodyPipe::Pointer) override { Assure(!"XXX: implement me; call sendEof() if exhausted"); }
+    void noteBodyProductionEnded(BodyPipe::Pointer) override;
     void noteBodyProducerAborted(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
 
 #if USE_ADAPTATION
@@ -498,11 +501,11 @@ public:
     void copyClientBytes();
     void copyServerBytes();
 
-    /// handles client-to-Squid connection closure; may destroy us
-    void clientClosed();
+    /// handles client-to-Squid connection closure
+    void clientClosed(const CommCloseCbParams &);
 
-    /// handles Squid-to-server connection closure; may destroy us
-    void serverClosed();
+    /// handles Squid-to-server connection closure
+    void serverClosed(const CommCloseCbParams &);
 
     /// tries connecting to another destination, if available,
     /// otherwise, initiates the transaction termination
@@ -510,8 +513,6 @@ public:
 };
 
 static ERCB tunnelErrorComplete;
-static CLCB tunnelServerClosed;
-static CLCB tunnelClientClosed;
 static CTCB tunnelTimeout;
 static EVH tunnelDelayedClientRead;
 static EVH tunnelDelayedServerRead;
@@ -543,6 +544,15 @@ operator <<(std::ostream &os, const TunnelStateData::Connection &c)
 
     if (c.sentEof)
         os << " wEOF";
+
+    if (c.adaptationAccessWait)
+        os << " adapt=" << c.adaptationAccessWait;
+
+    if (c.bytesSource)
+        os << " bytesSource=" << c.bytesSource->status();
+
+    if (c.bytesDestination)
+        os << " bytesDestination=" << c.bytesDestination->status();
 
     os << '}';
     return os;
@@ -595,6 +605,7 @@ TunnelAdaptationAccessCheck::swanSong()
 void
 TunnelAdaptationAccessCheck::noteAdaptationAnswer(const Adaptation::Answer &answer)
 {
+    debugs(26, 5, "got " << answer);
     clearAdaptation(adaptationSource_); // we do not expect more answers
 
     if (abortOnBadInitiator()) {
@@ -750,37 +761,18 @@ operator <<(std::ostream &os, const TunnelAdaptationAnswer &a)
 
 /* TunnelStateData */
 
-/// TunnelStateData::serverClosed() wrapper
-static void
-tunnelServerClosed(const CommCloseCbParams &params)
-{
-    const auto tunnelState = reinterpret_cast<TunnelStateData *>(params.data);
-    tunnelState->serverClosed();
-}
-
 void
-TunnelStateData::serverClosed()
+TunnelStateData::serverClosed(const CommCloseCbParams &)
 {
     server.noteClosure();
 
     peeringTimer.stop();
-
-    finishWritingAndDelete(client);
-}
-
-/// TunnelStateData::clientClosed() wrapper
-static void
-tunnelClientClosed(const CommCloseCbParams &params)
-{
-    const auto tunnelState = reinterpret_cast<TunnelStateData *>(params.data);
-    tunnelState->clientClosed();
 }
 
 void
-TunnelStateData::clientClosed()
+TunnelStateData::clientClosed(const CommCloseCbParams &)
 {
     client.noteClosure();
-    finishWritingAndDelete(server);
 }
 
 /// Gracefully handles non-retriable connection closure. If necessary, either
@@ -829,7 +821,7 @@ void
 TunnelStateData::deleteThis()
 {
     assert(noConnections());
-    Assure(doneAll());
+    Assure(done());
     if (!inCall) {
         // until all our callbacks are AsyncJob callbacks
         AsyncJob::deleteThis("deleteThis() was called");
@@ -883,7 +875,7 @@ TunnelStateData::TunnelStateData(ClientHttpRequest *clientRequest) :
     client.writerCallback = WriteClientDone;
     server.writerCallback = WriteServerDone;
 
-    client.initConnection(clientRequest->getConn()->clientConnection, tunnelClientClosed, "tunnelClientClosed", this);
+    client.initConnection(clientRequest->getConn()->clientConnection, &TunnelStateData::clientClosed, "TunnelStateData::clientClosed", this);
 
     AsyncCall::Pointer timeoutCall = commCbCall(5, 4, "tunnelTimeout",
                                      CommTimeoutCbPtrFun(tunnelTimeout, this));
@@ -1110,8 +1102,6 @@ void
 TunnelStateData::Connection::closeSilently(const ResetWhenClosing resetWhenClosing)
 {
     if (Comm::IsConnOpen(conn)) {
-        adaptationAccessWait.cancel("closing tunnel end");
-
         // If a reader and/or writer is active, and our caller does not
         // deleteThis(), it will receive ERR_CLOSING and correctly ignore it.
         Assure(closer);
@@ -1122,6 +1112,10 @@ TunnelStateData::Connection::closeSilently(const ResetWhenClosing resetWhenClosi
         else
             comm_reset_close(conn);
         conn = nullptr;
+
+        // It is possible that we are still in adaptationAccessWait! The bytes
+        // we read can still be in the bytesDestination BodyPipe, waiting to be
+        // adapted and/or written to the other tunnel side.
     }
 }
 
@@ -1206,10 +1200,6 @@ TunnelStateData::keepGoingAfterRead(size_t len, Comm::Flag errcode, int xerrno, 
 
     if (len == 0) {
         from.noteEof();
-        // We are now done with the from->to unidirectional read->write "pipe".
-        // Wait for the opposite to->from "pipe" to finish (or quit if it has).
-        if (to.exhausted())
-            finishWritingAndDelete(from);
         return false;
     }
 
@@ -1238,9 +1228,25 @@ TunnelStateData::copy(size_t len, Connection &from, Connection &to, IOCB *comple
     Assure(from.bytesDestinationActive);
     const auto putSize = from.bytesDestinationActive->putMoreData(from.buf, from.len);
     Assure(from.len >= 0); // TODO: Use size_t for Connection::len.
-    Assure(putSize == size_t(from.len)); // XXX: Do not read more bytes than we can put here
+
+    // XXX: This fails with `--body-size 65636`. Do not read more bytes than we can put here instead?
+    Assure(putSize == size_t(from.len));
+
     from.len = 0;
     // bytesDestinationActive consumer will get a noteMoreBodyDataAvailable() call
+
+    if (from.len == 0) {
+        if (&from == &client) // XXX
+            copyClientBytes();
+        else
+            copyServerBytes();
+    } else {
+        Assure(from.bytesDestinationActive);
+        Assure(from.bytesDestinationActive->stillProducing(this));
+        Assure(!from.bytesDestinationActive->buf().hasSpace()); // could not put more
+        Assure(from.bytesDestinationActive->buf().hasContent());
+        debugs(26, 5, "wait for noteMoreBodySpaceAvailable() or noteBodyConsumerAborted()");
+    }
 }
 
 void
@@ -1249,6 +1255,17 @@ TunnelStateData::noteMoreBodyDataAvailable(BodyPipe::Pointer bp)
     const auto gotBytesForWritingToClient = (client.bytesSource == bp);
     auto &side = gotBytesForWritingToClient ? client : server;
     side.writeAll();
+}
+
+void
+TunnelStateData::noteBodyProductionEnded(BodyPipe::Pointer bp)
+{
+    const auto gotEofForWritingToClient = (client.bytesSource == bp);
+    auto &side = gotEofForWritingToClient ? client : server;
+    if (bp->exhausted())
+        side.sendEof();
+    else
+        Assure(side.writer); // will sendEof() after finishing writing
 }
 
 void
@@ -1278,6 +1295,10 @@ TunnelStateData::Connection::writeAll()
     MemBuf bytes;
     if (!bytesSource->getMoreData(bytes)) {
         debugs(26, 5, "nothing to write");
+
+        if (bytesSource->exhausted())
+            sendEof();
+
         return;
     }
 
@@ -1329,10 +1350,7 @@ TunnelStateData::writeServerDone(char *, size_t len, Comm::Flag flag, int xerrno
         return;
     }
 
-    const CbcPointer<TunnelStateData> safetyLock(this); /* ??? should be locked by the caller... */
-
-    if (cbdataReferenceValid(this))
-        copyClientBytes();
+    server.writeAll();
 }
 
 /* Writes data from the server buffer to the client side */
@@ -1372,17 +1390,23 @@ TunnelStateData::Connection::initConnection(const Comm::ConnectionPointer &aConn
     Must(!closer);
     Must(Comm::IsConnOpen(aConn));
     conn = aConn;
-    closer = commCbCall(5, 4, name, CommCloseCbPtrFun(method, tunnelState));
+
+    Assure(owner_);
+    Assure(owner_ == tunnelState); // TODO: Remove this effectively unused parameter
+    using Dialer = CommCbMemFunT<TunnelStateData, CommCloseCbParams>;
+    // expand JobCallback(26, 4, Dialer, owner_, method) while supplying a meaningful method name
+    closer = asyncCall(26, 4, name, Dialer(CbcPointer<Dialer::DestClass>(owner_), method));
     comm_add_close_handler(conn->fd, closer);
 }
 
 void
 TunnelStateData::Connection::noteClosure()
 {
-    debugs(26, 3, *this);
     conn = nullptr;
     closer = nullptr;
     writer = nullptr; // may already be nil
+    if (!receivedEof && bytesDestinationActive)
+        owner_->stopProducingFor(bytesDestinationActive, false);
 }
 
 void
@@ -1390,24 +1414,34 @@ TunnelStateData::Connection::noteEof()
 {
     debugs(26, 3, "from " << *this);
     receivedEof = true;
-    // no commStartHalfClosedMonitor() because we expect to write to this
-    // potentially half-closed connection and/or close it when the other side of
-    // the tunnel is exhausted()
+    if (sentEof)
+        closeSilently(ResetWhenClosing::off);
+    // else continue to write to this potentially half-closed connection and/or
+    // close it when we are told to sendEof().
+
     owner_->stopProducingFor(bytesDestinationActive, true);
-    Assure(bytesDestination); // may be needed if this EOF came before the adaptation decision
 }
 
 void
 TunnelStateData::Connection::sendEof()
 {
     debugs(26, 3, "to " << *this);
-    if (IsConnOpen(conn)) {
-        // TODO: Fully close if receivedEof? Current caller will do
-        // finishWritingAndDelete() in that case AFAICT, but that means we do
-        // shutdown() just before closing the connection, which feels wasteful.
-        Assure(!writer);
+    if (!sentEof && IsConnOpen(conn)) {
+        if (writer) {
+            // sendEof() implies a successful closure, so this `writer` must be
+            // writing the last bytes; we cannot have any buffered bytes waiting
+            // for future writes. This condition also ensures that, after a
+            // successful write completion, our writeAll() will notice that
+            // there is nothing left to write and call sendEof() again.
+            Assure(bytesSource->exhausted());
+            return;
+        }
+
         sentEof = true;
-        Comm::HalfClose(conn->fd);
+        if (receivedEof)
+            closeSilently(ResetWhenClosing::off);
+        else
+            Comm::HalfClose(conn->fd);
     }
 }
 
@@ -1766,6 +1800,7 @@ TunnelStateData::doneAll() const
 {
 #if USE_ADAPTATION
     // XXX: If the return...noConnections() condition further below is true,
+    // and there are no pre-read or read bytes buffered on either side,
     // then it should not matter whether we are waiting for the adaptation --
     // there is nothing to adapt in that case!
     if (client.adaptationAccessWait || server.adaptationAccessWait)
@@ -1783,11 +1818,6 @@ TunnelStateData::noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answ
         return endHarshly(*answer.error);
 
     server.consumeFrom(answer.adaptedMessage ? answer.adaptedMessage->body_pipe : client.bytesDestination);
-
-    // XXX: Comm::IsConnOpen(client.conn) may actually be false here. If it is,
-    // we do not want copyClientBytes() to read, but may still have prefetched
-    // bytes that we want to write to the server.
-    Assure(Comm::IsConnOpen(client.conn));
 }
 
 void
@@ -1854,11 +1884,6 @@ TunnelStateData::noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Ans
         return endHarshly(*answer.error);
 
     client.consumeFrom(answer.adaptedMessage ? answer.adaptedMessage->body_pipe : server.bytesDestination);
-
-    // XXX: Comm::IsConnOpen(server.conn) may actually be false here. If it is,
-    // we do not want copyServerBytes() to read, but may still have prefetched
-    // bytes that we want to write to the client.
-    Assure(Comm::IsConnOpen(server.conn));
 }
 
 #endif /* USE_ADAPTATION */
@@ -1960,7 +1985,7 @@ TunnelStateData::commitToServer(const Comm::ConnectionPointer &conn)
     committedToServer = true;
     banRetries = "committed to server";
     PeerSelectionInitiator::subscribed = false; // may already be false
-    server.initConnection(conn, tunnelServerClosed, "tunnelServerClosed", this);
+    server.initConnection(conn, &TunnelStateData::serverClosed, "TunnelStateData::serverClosed", this);
 }
 
 static void
@@ -2451,6 +2476,24 @@ TunnelStateData::notifyConnOpener()
         destinations->notificationPending = true;
         CallJobHere(17, 5, transportWait.job(), HappyConnOpener, noteCandidatesChange);
     }
+}
+
+const char *
+TunnelStateData::status() const
+{
+    static SBuf buf;
+    buf.clear();
+
+    SBufStream os(buf);
+    os.write(" [", 2);
+
+    os << client;
+    if (committedToServer)
+        os << server;
+
+    os << ' ' << id << ']';
+    buf = os.buf();
+    return buf.c_str();
 }
 
 /**
