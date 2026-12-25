@@ -1342,14 +1342,6 @@ TunnelStateData::writeServerDone(char *, size_t len, Comm::Flag flag, int xerrno
     statCounter.server.other.kbytes_out += len;
     client.dataSent(len);
 
-    /* If the other end has closed, so should we */
-    // XXX: The other end may have more preloaded bytes we have not written.
-    if (!Comm::IsConnOpen(client.conn)) {
-        debugs(26, 4, "Client gone away. Shutting down server connection.");
-        server.conn->close();
-        return;
-    }
-
     server.writeAll();
 }
 
@@ -1465,14 +1457,6 @@ TunnelStateData::writeClientDone(char *, size_t len, Comm::Flag flag, int xerrno
     /* Valid data */
     statCounter.client_http.kbytes_out += len;
     server.dataSent(len);
-
-    /* If the other end has closed, so should we */
-    // XXX: The other end may have more preloaded bytes we have not written.
-    if (!Comm::IsConnOpen(server.conn)) {
-        debugs(26, 4, "Server has gone away. Terminating client connection.");
-        client.conn->close();
-        return;
-    }
 
     client.writeAll();
 }
