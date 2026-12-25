@@ -449,6 +449,10 @@ private:
     void proxyProtocolHeaderSent(ProxyProtocolWriterAnswer &);
     void connectToPeerIfNeeded(const Comm::ConnectionPointer &);
 
+    /// Tells `client` to send tunneled bytes directly to the `server` and vice versa.
+    /// \sa ensureBodyPipeConsumption()
+    void startDirectBodyPipeConsumption();
+
     /* AsyncJob API */
     void start() override;
     bool doneAll() const override;
@@ -465,6 +469,10 @@ private:
     void noteBodyProducerAborted(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
 
 #if USE_ADAPTATION
+
+    /// Starts deciding whether to send tunnel bytes to adaptation services.
+    void startAdaptationAccessCheck();
+
     /// AdaptationAccessCheck answer recipient for client-to-Squid Connection
     void noteReqmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answer &);
 
@@ -484,12 +492,8 @@ private:
 public:
     /* These methods will become private when their legacy callers become methods themselves */
 
-#if USE_ADAPTATION
-
-    /// Starts deciding whether to send tunnel bytes to adaptation services.
-    void startAdaptationAccessCheck();
-
-#endif /* USE_ADAPTATION */
+    /// set Connection::bytesSource for both tunnel ends now or make sure it will be set eventually
+    void ensureBodyPipeConsumption();
 
     bool keepGoingAfterRead(size_t len, Comm::Flag errcode, int xerrno, Connection &from, Connection &to);
     void copy(size_t len, Connection &from, Connection &to, IOCB *);
@@ -1639,9 +1643,8 @@ tunnelStartShoveling(TunnelStateData *tunnelState)
     *tunnelState->status_ptr = Http::scOkay;
     if (cbdataReferenceValid(tunnelState)) {
 
-#if USE_ADAPTATION
-        tunnelState->startAdaptationAccessCheck();
-#endif
+        tunnelState->ensureBodyPipeConsumption();
+
         // XXX: Server bytes received before shoveling are in server.preReadBytes, so server.len is 0 here.
         Assure(!tunnelState->server.len);
         if (!tunnelState->server.len)
@@ -1663,13 +1666,32 @@ tunnelStartShoveling(TunnelStateData *tunnelState)
     }
 }
 
+void
+TunnelStateData::startDirectBodyPipeConsumption()
+{
+    client.consumeFrom(server.bytesDestination);
+    server.consumeFrom(client.bytesDestination);
+}
+
+void
+TunnelStateData::ensureBodyPipeConsumption()
+{
+#if USE_ADAPTATION
+    startAdaptationAccessCheck();
+#else
+    startDirectBodyPipeConsumption();
+#endif
+}
+
 #if USE_ADAPTATION
 void
 TunnelStateData::startAdaptationAccessCheck()
 {
     debugs(26, 7, "appliesToTunnels=" << Adaptation::Config::appliesToTunnels);
-    if (!Adaptation::Config::appliesToTunnels)
+    if (!Adaptation::Config::appliesToTunnels) {
+        startDirectBodyPipeConsumption();
         return;
+    }
 
     // XXX: If an AccessCheck job never calls us back (e.g., because it threw;
     // AccessCheck lacks a swanSong() that would notify its initiator), the
