@@ -1108,7 +1108,7 @@ TunnelStateData::Connection::closeSilently(const ResetWhenClosing resetWhenClosi
         comm_remove_close_handler(conn->fd, closer);
         closer = nullptr;
         if (!resetWhenClosing)
-            comm_close(conn->fd);
+            conn->close();
         else
             comm_reset_close(conn);
         conn = nullptr;
