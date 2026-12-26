@@ -188,7 +188,7 @@ public:
     Ip::Address src_addr;
     char *redirect_url = nullptr;
     ERCB *callback;
-    void *callback_data = nullptr;
+    void *callback_data = nullptr; // XXX: Not cbdata-protected but must be.
 
     struct {
         wordlist *server_msg = nullptr;

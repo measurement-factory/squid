@@ -438,7 +438,6 @@ private:
     void tunnelEstablishmentDone(Http::TunnelerAnswer &answer);
 
     void finishWritingAndDelete(Connection &);
-    void deleteThis();
 
     void cancelStep(const char *reason);
 
@@ -479,7 +478,7 @@ private:
     /// AdaptationAccessCheck answer recipient for Squid-to-server Connection
     void noteRespmodAdaptationCheckDone(TunnelAdaptationAccessCheck::Answer &);
 
-    /// Calls deleteThis() after closing still-open TCP connections (if any).
+    /// Ends job after closing still-open TCP connections (if any).
     /// Comm will send TCP RST on connections closed by this method.
     /// May release() (and save) the given error.
     void endHarshly(std::unique_ptr<ErrorState> &);
@@ -787,7 +786,7 @@ void
 TunnelStateData::finishWritingAndDelete(Connection &remainingConnection)
 {
     if (noConnections())
-        return deleteThis();
+        return deleteThis("bailed");
 
     // XXX: The code below should precede the noConnections() check above. When
     // there is no writer, we should trigger an immediate noConnections()
@@ -818,20 +817,6 @@ TunnelStateData::finishWritingAndDelete(Connection &remainingConnection)
     // This asynchronous close() leads to another finishWritingAndDelete() call
     // but with true noConnections() that finally triggers deleteThis().
     remainingConnection.conn->close();
-}
-
-/// destroys the tunnel (after performing potentially-throwing cleanup)
-void
-TunnelStateData::deleteThis()
-{
-    assert(noConnections());
-    Assure(done());
-    if (!inCall) {
-        // until all our callbacks are AsyncJob callbacks
-        AsyncJob::deleteThis("deleteThis() was called");
-        return;
-    }
-    Assure(inCall); // no need to manually delete this
 }
 
 // TODO: Replace with a reusable API guaranteeing non-nil pointer forwarding.
@@ -964,8 +949,6 @@ TunnelStateData::retryOrBail(const char *context)
     }
 
     /* bail */
-
-    mustStop(context);
 
     // TODO: Too early? Finishing writing may take time. Consider stopping this
     // timer only when the last connection closes: We never retry client.conn
@@ -1108,8 +1091,9 @@ void
 TunnelStateData::Connection::closeSilently(const ResetWhenClosing resetWhenClosing)
 {
     if (Comm::IsConnOpen(conn)) {
-        // If a reader and/or writer is active, and our caller does not
-        // deleteThis(), it will receive ERR_CLOSING and correctly ignore it.
+        // If a reading and/or writing handler is active, and our owner_
+        // survives that long, the handler will receive ERR_CLOSING and
+        // correctly ignore it.
         Assure(closer);
         comm_remove_close_handler(conn->fd, closer);
         closer = nullptr;
@@ -1863,9 +1847,6 @@ TunnelStateData::endHarshly(std::unique_ptr<ErrorState> &newError)
 
     // XXX: Partially duplicates the "bail" part of retryOrBail(), including
     // that code problems.
-
-    mustStop("non-recoverable error");
-
     peeringTimer.stop();
 
     if (!savedError) { // first error wins
@@ -1883,7 +1864,11 @@ TunnelStateData::endHarshly(std::unique_ptr<ErrorState> &newError)
     // We do not let any pending I/O to finish after one adaptation direction signaled termination.
     client.closeSilently(ResetWhenClosing::on);
     server.closeSilently(ResetWhenClosing::on);
-    deleteThis();
+
+    // Unlike retryOrBail(), we are only reachable via AsyncJob callbacks that
+    // will automatically destroy this stopped job via callEnd()
+    mustStop("non-bypassable error");
+    Assure(inCall);
 }
 
 void
@@ -2389,6 +2374,8 @@ TunnelStateData::sendError(ErrorState *finalError, const char *reason)
 
     *status_ptr = finalError->httpStatus;
     finalError->callback = tunnelErrorComplete;
+    // XXX: `callback_data` is not cbdata-protected, so this code path is only
+    // safe if `this` does not get destroyed until tunnelErrorComplete().
     finalError->callback_data = this;
 
     if (http->getConn()->closedOnError())
