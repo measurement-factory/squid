@@ -965,6 +965,8 @@ TunnelStateData::retryOrBail(const char *context)
 
     /* bail */
 
+    mustStop(context);
+
     // TODO: Too early? Finishing writing may take time. Consider stopping this
     // timer only when the last connection closes: We never retry client.conn
     // and, hence, quit when both connection are closed.
@@ -1861,6 +1863,9 @@ TunnelStateData::endHarshly(std::unique_ptr<ErrorState> &newError)
 
     // XXX: Partially duplicates the "bail" part of retryOrBail(), including
     // that code problems.
+
+    mustStop("non-recoverable error");
+
     peeringTimer.stop();
 
     if (!savedError) { // first error wins
