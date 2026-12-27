@@ -276,6 +276,17 @@ public:
         /// this connection. Does nothing on subsequent calls.
         void sendEof();
 
+        /// The maximum number of bytes we can buffer while/after reading. This
+        /// function covers both I/O buffer (i.e. `buf`) and
+        /// `bytesDestinationActive` storage capacity. It does not cover
+        /// delay pool needs (\sa bytesWanted())
+        /// \pre !len
+        /// \pre !bytesDestinationActive
+        size_t availableBufferSpaceSize() const;
+
+        /// pushes preReadBytes into bytesDestinationActive; must precede any socket reading
+        void handlePreReadBytes();
+
         int bytesWanted(int lower=0, int upper = INT_MAX) const;
         void bytesIn(int const &);
 #if USE_DELAY_POOLS
@@ -985,13 +996,28 @@ TunnelStateData::retryOrBail(const char *context)
     finishWritingAndDelete(client);
 }
 
+size_t
+TunnelStateData::Connection::availableBufferSpaceSize() const
+{
+    Assure(bytesDestinationActive);
+    const auto bodyPipeSpaceSize = static_cast<size_t>(bytesDestinationActive->buf().potentialSpaceSize());
+
+    Assure(!len); // we can use ioBufCapacity value here because the buffer is empty
+    const auto ioBufCapacity = size_t(SQUID_TCP_SO_RCVBUF); // see our constructor
+
+    // comm_read() and DelayId::bytesWanted() APIs still use int for I/O sizes.
+    // This limit makes subsequent casting of our size_t result to `int` safe.
+    const auto maxInt = static_cast<size_t>(std::numeric_limits<int>::max());
+
+    return static_cast<int>(std::min({bodyPipeSpaceSize, ioBufCapacity, maxInt}));
+}
+
 int
 TunnelStateData::Connection::bytesWanted(int lowerbound, int upperbound) const
 {
 #if USE_DELAY_POOLS
     return delayId.bytesWanted(lowerbound, upperbound);
 #else
-    (void)lowerbound;
     return upperbound;
 #endif
 }
@@ -1218,9 +1244,7 @@ TunnelStateData::copy(size_t len, Connection &from, Connection &to, IOCB *comple
     Assure(from.bytesDestinationActive);
     const auto putSize = from.bytesDestinationActive->putMoreData(from.buf, from.len);
     Assure(from.len >= 0); // TODO: Use size_t for Connection::len.
-
-    // XXX: This fails with `--body-size 65636`. Do not read more bytes than we can put here instead?
-    Assure(putSize == size_t(from.len));
+    Assure(putSize == size_t(from.len)); // availableBufferSpaceSize() ensures that
 
     from.len = 0;
     // bytesDestinationActive consumer will get a noteMoreBodyDataAvailable() call
@@ -1538,7 +1562,7 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
         // That can only happen when the bytesDestination body pipe was full at
         // that time. We still may be able to read more into from.buf, but we
         // simplify by only reading into an empty buffer.
-        debugs(26, 5, "must drain body pipe first: " << from.len << " + " << from.bytesDestination);
+        debugs(26, 5, "must drain I/O buffer first: " << from.len << " + " << from.bytesDestination);
         return;
     }
 
@@ -1553,10 +1577,16 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
         return;
     }
 
+    const auto spaceSize = from.availableBufferSpaceSize();
+    if (!spaceSize) {
+        debugs(26, 5, "must drain body pipe first: " << from.bytesDestination);
+        return;
+    }
+
     // If only the minimum permitted read size is going to be attempted
     // then we schedule an event to try again in a few I/O cycles.
     // Allow at least 1 byte to be read every (0.3*10) seconds.
-    int bw = from.bytesWanted(1, SQUID_TCP_SO_RCVBUF);
+    int bw = from.bytesWanted(1, static_cast<int>(spaceSize));
     // XXX: Delay pools must not delay client-to-Squid traffic (i.e. when
     // from.readPendingFunc is tunnelDelayedClientRead()).
     // XXX: Bug #4913: For delay pools, use delayRead() API instead.
@@ -1566,45 +1596,51 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
         return;
     }
 
+    // XXX: This legacy callback lacks AsyncJob protection. However, check
+    // whether the read handler is ready for those protections (i.e. do not
+    // expect inCall to be nil).
     from.reader = commCbCall(5,4, "TunnelBlindCopyReadHandler", CommIoCbPtrFun(completion, this));
     comm_read(from.conn, from.buf, bw, from.reader);
 }
 
 void
+TunnelStateData::Connection::handlePreReadBytes()
+{
+    debugs(26, 7, "pre-read bytes: " << preReadBytes.length());
+    Assure(!preReadBytes.isEmpty());
+
+    // no availableBufferSpaceSize() check here because we are putting pre-read
+    // bytes directly into bytesDestinationActive rather than going through I/O.
+    Assure(!len);
+    Assure(!reader);
+    Assure(bytesDestinationActive);
+    const auto putSize = bytesDestinationActive->putMoreData(preReadBytes.rawContent(), preReadBytes.length());
+    if (!putSize) {
+        debugs(26, 5, "must drain body pipe first: " << bytesDestinationActive);
+        return;
+    }
+    preReadBytes.consume(putSize);
+    bytesIn(putSize);
+
+    debugs(26, 5, "wait for pre-read bytes to be consumed: " << putSize << '+' << preReadBytes.length());
+}
+
+void
 TunnelStateData::copyClientBytes()
 {
-    // XXX: copyServerBytes() duplicates our code, with similar TODOs and XXXs
-    auto &preReadClientData = client.preReadBytes; // TODO: Remove this diff reducer
-    if (preReadClientData.length()) {
-        // XXX: This synchronous code is too dangerous because a caller may
-        // proceed after copyClientBytes(), incorrectly relying on any reading
-        // to be done asynchronously (and, hence, not destroying `this` or
-        // triggering other actions that may conflict with caller's actions)!
-        debugs(26, 7, "pre-read bytes: " << preReadClientData.length());
-        size_t copyBytes = preReadClientData.length() > SQUID_TCP_SO_RCVBUF ? SQUID_TCP_SO_RCVBUF : preReadClientData.length();
-        memcpy(client.buf, preReadClientData.rawContent(), copyBytes);
-        preReadClientData.consume(copyBytes);
-        client.bytesIn(copyBytes);
-        if (keepGoingAfterRead(copyBytes, Comm::OK, 0, client, server))
-            copy(copyBytes, client, server, TunnelStateData::WriteServerDone);
-    } else
+    // XXX: copyServerBytes() duplicates our code
+    if (!client.preReadBytes.isEmpty())
+        client.handlePreReadBytes();
+    else
         copyRead(client, server, ReadClient);
 }
 
 void
 TunnelStateData::copyServerBytes()
 {
-    // See copyClientBytes() for TODOs and XXXs
-    auto &preReadServerData = server.preReadBytes;
-    if (preReadServerData.length()) {
-        debugs(26, 7, "pre-read bytes: " << preReadServerData.length());
-        size_t copyBytes = preReadServerData.length() > SQUID_TCP_SO_RCVBUF ? SQUID_TCP_SO_RCVBUF : preReadServerData.length();
-        memcpy(server.buf, preReadServerData.rawContent(), copyBytes);
-        preReadServerData.consume(copyBytes);
-        server.bytesIn(copyBytes);
-        if (keepGoingAfterRead(copyBytes, Comm::OK, 0, server, client))
-            copy(copyBytes, server, client, TunnelStateData::WriteClientDone);
-    } else
+    if (!server.preReadBytes.isEmpty())
+        server.handlePreReadBytes();
+    else
         copyRead(server, client, ReadServer);
 }
 
