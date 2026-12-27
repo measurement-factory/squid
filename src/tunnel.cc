@@ -255,6 +255,11 @@ public:
         /// XXX: describe
         void consumeFrom(const BodyPipe::Pointer &);
 
+        /// Note zero or more tunneled bytes that were inadvertently read from
+        /// our socket before we started reading ourselves.
+        /// \pre we have not started reading ourselves
+        void importPreReadBytes(const SBuf &);
+
         /// Closes an open connection, via comm_remove_close_handler() if requested.
         /// Does not inform a connection closure callback given to initConnection().
         /// Terminates adaptationAccessWait (if any).
@@ -1603,10 +1608,23 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
     comm_read(from.conn, from.buf, bw, from.reader);
 }
 
+// TODO: Move.
+void
+TunnelStateData::Connection::importPreReadBytes(const SBuf &bytes)
+{
+    Assure(!len);
+    Assure(!(bytesDestination && bytesDestination->producedSize()));
+
+    Assure(preReadBytes.isEmpty());
+    preReadBytes = bytes;
+
+    debugs(26, 3, side << Raw("pre-read bytes", preReadBytes.rawContent(), preReadBytes.length()).hex());
+}
+
 void
 TunnelStateData::Connection::handlePreReadBytes()
 {
-    debugs(26, 7, "pre-read bytes: " << preReadBytes.length());
+    debugs(26, 5, "from " << side << ": " << preReadBytes.length());
     Assure(!preReadBytes.isEmpty());
 
     // no availableBufferSpaceSize() check here because we are putting pre-read
@@ -1622,7 +1640,7 @@ TunnelStateData::Connection::handlePreReadBytes()
     preReadBytes.consume(putSize);
     bytesIn(putSize);
 
-    debugs(26, 5, "wait for pre-read bytes to be consumed: " << putSize << '+' << preReadBytes.length());
+    debugs(26, 5, "waiting for noteMoreBodySpaceAvailable(): " << putSize << '+' << preReadBytes.length());
 }
 
 void
@@ -1667,24 +1685,14 @@ tunnelStartShoveling(TunnelStateData *tunnelState)
 
         tunnelState->ensureBodyPipeConsumption();
 
-        // XXX: Server bytes received before shoveling are in server.preReadBytes, so server.len is 0 here.
-        Assure(!tunnelState->server.len);
-        if (!tunnelState->server.len)
-            tunnelState->copyServerBytes();
-        else {
-            // TODO: Remove this dead else branch. Move its "Tunnel server PUSH Payload" debugs() before the copyServerBytes().
-            Assure(!"XXX: unreachable code");
-            debugs(26, DBG_DATA, "Tunnel server PUSH Payload: \n" << Raw("", tunnelState->server.buf, tunnelState->server.len) << "\n----------");
-            tunnelState->copy(tunnelState->server.len, tunnelState->server, tunnelState->client, TunnelStateData::WriteClientDone);
-        }
-
         if (tunnelState->http.valid() && tunnelState->http->getConn() && !tunnelState->http->getConn()->inBuf.isEmpty()) {
             SBuf * const in = &tunnelState->http->getConn()->inBuf;
-            debugs(26, DBG_DATA, "Tunnel client PUSH Payload: \n" << *in << "\n----------");
-            tunnelState->client.preReadBytes.append(*in);
+            tunnelState->client.importPreReadBytes(*in);
             in->consume(); // ConnStateData buffer accounting after the shuffle.
         }
+
         tunnelState->copyClientBytes();
+        tunnelState->copyServerBytes();
     }
 }
 
@@ -1973,8 +1981,7 @@ TunnelStateData::tunnelEstablishmentDone(Http::TunnelerAnswer &answer)
 
     if (!sawProblem) {
         assert(answer.positive()); // paranoid
-        // copy any post-200 OK bytes to our buffer
-        server.preReadBytes = answer.leftovers;
+        server.importPreReadBytes(answer.leftovers); // post-200 OK bytes (if any)
         notePeerReadyToShovel(answer.conn);
         return;
     }
@@ -2575,7 +2582,7 @@ switchToTunnel(HttpRequest *request, const Comm::ConnectionPointer &clientConn, 
     else
         request->prepForDirect();
 
-    tunnelState->server.preReadBytes = preReadServerData;
+    tunnelState->server.importPreReadBytes(preReadServerData);
 
     AsyncJob::Start(tunnelState);
 }
