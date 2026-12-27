@@ -1254,18 +1254,10 @@ TunnelStateData::copy(size_t len, Connection &from, Connection &to, IOCB *comple
     from.len = 0;
     // bytesDestinationActive consumer will get a noteMoreBodyDataAvailable() call
 
-    if (from.len == 0) {
-        if (&from == &client) // XXX
-            copyClientBytes();
-        else
-            copyServerBytes();
-    } else {
-        Assure(from.bytesDestinationActive);
-        Assure(from.bytesDestinationActive->stillProducing(this));
-        Assure(!from.bytesDestinationActive->buf().hasSpace()); // could not put more
-        Assure(from.bytesDestinationActive->buf().hasContent());
-        debugs(26, 5, "wait for noteMoreBodySpaceAvailable() or noteBodyConsumerAborted()");
-    }
+    if (&from == &client) // XXX
+        copyClientBytes();
+    else
+        copyServerBytes();
 }
 
 void
