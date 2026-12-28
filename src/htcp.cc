@@ -1069,12 +1069,20 @@ htcpClrStore(const htcpSpecifier::Pointer &s)
         return -1;
     }
 
-    StoreEntry *e = nullptr;
     int released = 0;
-    /* Lookup matching entries. This matches both GET and HEAD */
-    while ((e = storeGetPublicByRequest(request.getRaw()))) {
-        htcpClrStoreEntry(e);
-        ++released;
+
+    HttpRequestMethod m;
+    m.HttpRequestMethodXXX(s->method);
+
+    if (m.respMaybeCacheable()) {
+        if (const auto e = storeGetPublicByRequestMethod(request.getRaw(), m)) {
+            if (EBIT_TEST(e->flags, ENTRY_SPECIAL)) {
+                debugs(31, 2, "failed to clear a special entry");
+                return -1;
+            }
+            htcpClrStoreEntry(e);
+            ++released;
+        }
     }
 
     if (released) {
