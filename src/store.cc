@@ -1125,7 +1125,6 @@ StoreEntry::abort()
     debugs(20, 6, "storeAbort: " << getMD5Text());
 
     lock("StoreEntry::abort");         /* lock while aborting */
-    negativeCache();
 
     releaseRequest();
 
@@ -1740,9 +1739,8 @@ StoreEntry::storeErrorResponse(HttpReply *reply)
     if (Config.negativeTtl > 0)
         cacheNegatively();
     else
-#else
-    releaseRequest(true);
 #endif
+    releaseRequest(false);
 
     unlock("StoreEntry::storeErrorResponse");
 }
