@@ -1631,7 +1631,15 @@ TunnelStateData::Connection::handlePreReadBytes()
     }
     preReadBytes.consume(putSize);
 
-    debugs(26, 5, "waiting for noteMoreBodySpaceAvailable(): " << putSize << '+' << preReadBytes.length());
+    debugs(26, 7, "progress: " << putSize << '+' << preReadBytes.length());
+
+    if (!preReadBytes.isEmpty()) {
+        Assure(bytesDestinationActive);
+        Assure(bytesDestinationActive->stillProducing(owner_));
+        Assure(bytesDestinationActive->buf().hasContent()); // there is something to consume
+        Assure(!bytesDestinationActive->buf().hasSpace()); // the consumer knows we are waiting
+        debugs(26, 5, "wait for noteMoreBodySpaceAvailable() or noteBodyConsumerAborted()");
+    }
 }
 
 void
@@ -1639,18 +1647,22 @@ TunnelStateData::copyClientBytes()
 {
     // XXX: copyServerBytes() duplicates our code
     if (!client.preReadBytes.isEmpty())
-        client.handlePreReadBytes();
-    else
+        client.handlePreReadBytes(); // may make client.preReadBytes empty
+
+    if (client.preReadBytes.isEmpty())
         copyRead(client, server, ReadClient);
+    // else case has been handled by client.handlePreReadBytes() above
 }
 
 void
 TunnelStateData::copyServerBytes()
 {
     if (!server.preReadBytes.isEmpty())
-        server.handlePreReadBytes();
-    else
+        server.handlePreReadBytes(); // may make server.preReadBytes empty
+
+    if (server.preReadBytes.isEmpty())
         copyRead(server, client, ReadServer);
+    // else case has been handled by server.handlePreReadBytes() above
 }
 
 /**
