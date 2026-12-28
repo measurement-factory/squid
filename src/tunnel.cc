@@ -651,7 +651,7 @@ TunnelAdaptationAccessCheck::noteAdaptationAnswer(const Adaptation::Answer &answ
 
     // tell TunnelStateData where to get adapted tunneled bytes
     Assure(answer.message);
-    Assure(answer.message->body_pipe); 
+    Assure(answer.message->body_pipe);
     sendAnswer(Answer(answer.message));
 }
 
