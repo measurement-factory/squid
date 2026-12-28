@@ -912,8 +912,22 @@ clientReplyContext::purgeRequest()
 void
 clientReplyContext::purgeDoPurge()
 {
-    auto firstFound = false;
-    if (const auto entry = storeGetPublicByRequestMethod(http->request, Http::METHOD_GET)) {
+    std::optional<bool> firstFound;
+
+    for (HttpRequestMethod m(Http::METHOD_NONE); m != Http::METHOD_ENUM_END; ++m) {
+        if (!m.respMaybeCacheable())
+            continue;
+
+        const auto entry = storeGetPublicByRequestMethod(http->request, m);
+
+        if (!firstFound) {
+            firstFound = bool(entry);
+            detailStoreLookup(storeLookupString(firstFound.value()));
+        }
+
+        if (!entry)
+            continue;
+
         // special entries are only METHOD_GET entries without variance
         if (EBIT_TEST(entry->flags, ENTRY_SPECIAL)) {
             http->updateLoggingTags(LOG_TCP_DENIED);
@@ -923,33 +937,23 @@ clientReplyContext::purgeDoPurge()
             entry->abandon(__func__);
             return;
         }
-        firstFound = true;
-        if (!purgeEntry(*entry, Http::METHOD_GET))
-            return;
-    }
 
-    detailStoreLookup(storeLookupString(firstFound));
-
-    if (const auto entry = storeGetPublicByRequestMethod(http->request, Http::METHOD_HEAD)) {
-        if (!purgeEntry(*entry, Http::METHOD_HEAD))
+        if (!purgeEntry(*entry, m.id()))
             return;
     }
 
     /* And for Vary, release the base URI if none of the headers was included in the request */
-    if (!http->request->vary_headers.isEmpty()
-            && http->request->vary_headers.find('=') != SBuf::npos) {
+    for (HttpRequestMethod m(Http::METHOD_NONE); m != Http::METHOD_ENUM_END; ++m) {
+        if (!m.respMaybeCacheable())
+            continue;
+
         // XXX: performance regression, c_str() reallocates
         SBuf tmp(http->request->effectiveRequestUri());
 
-        if (const auto entry = storeGetPublic(tmp.c_str(), Http::METHOD_GET)) {
-            if (!purgeEntry(*entry, Http::METHOD_GET, "Vary "))
-                return;
-        }
+        const auto entry = storeGetPublic(tmp.c_str(), m.id());
 
-        if (const auto entry = storeGetPublic(tmp.c_str(), Http::METHOD_HEAD)) {
-            if (!purgeEntry(*entry, Http::METHOD_HEAD, "Vary "))
-                return;
-        }
+        if (!purgeEntry(*entry, m.id(), "Vary "))
+            return;
     }
 
     if (purgeStatus == Http::scNone)
