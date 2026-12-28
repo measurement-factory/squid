@@ -1630,7 +1630,6 @@ TunnelStateData::Connection::handlePreReadBytes()
         return;
     }
     preReadBytes.consume(putSize);
-    bytesIn(putSize);
 
     debugs(26, 5, "waiting for noteMoreBodySpaceAvailable(): " << putSize << '+' << preReadBytes.length());
 }
