@@ -167,19 +167,19 @@ private:
 
 #endif /* USE_ADAPTATION */
 
-/**
- * TunnelStateData is the state engine performing the tasks for
- * setup of a TCP tunnel from an existing open client FD to a server
- * then shuffling binary data between the resulting FD pair.
- */
-/*
- * TODO 1: implement a read/write API on ConnStateData to send/receive blocks
- * of pre-formatted data. Then we can use that as the client side of the tunnel
- * instead of re-implementing it here and occasionally getting the ConnStateData
- * read/write state wrong.
- *
- * TODO 2: then convert this into a AsyncJob, possibly a child of 'Server'
- */
+/// Manages a TCP tunnel between an existing client connection and a server,
+/// shuffling bytes between client-to-Squid and Squid-to-server connections
+/// using a pair of unidirectional BodyPipe objects. Supports adaptation of
+/// those bytes.
+///
+/// When a Squid-to-server connection is not provided at the job configuration
+/// time (see commitToServer()), selects and attempts to connect to a server.
+///
+/// XXX: Duplicates a lot of FwdState functionality and code related to
+/// selecting a server and establishing a server connection.
+///
+/// XXX: The transition to AsyncJob is incomplete; some calls still need to be
+/// converted to AsyncJob calls (at least).
 class TunnelStateData: public PeerSelectionInitiator, public BodyProducer, public BodyConsumer
 {
     CBDATA_CHILD(TunnelStateData);
@@ -250,9 +250,13 @@ public:
         template <typename Method>
         void initConnection(const Comm::ConnectionPointer &aConn, Method method, const char *name, TunnelStateData *tunnelState);
 
-        /// XXX: describe
+        /// Become responsible for supplying bytes (read from our socket) to the
+        /// given BodyPipe object. Must be called during our initialization.
+        /// \sa consumeFrom()
         void produceFor(const BodyPipe::Pointer &);
-        /// XXX: describe
+
+        /// Become responsible for consuming bytes from the given BodyPipe (and
+        /// writing them to our socket).
         void consumeFrom(const BodyPipe::Pointer &);
 
         /// Note zero or more tunneled bytes that were inadvertently read from
@@ -1836,7 +1840,7 @@ TunnelStateData::swanSong()
     //
     // We can and probably should add event-specific error logging code (TODO),
     // but that "create an error in each error event handler" approach will miss
-    // unknown (i.e. "other") events. We need to mark successful end somehow!
+    // unknown (i.e. "other") events. We need to mark a successful end somehow!
 
     // ConnStateData pipeline should contain the CONNECT we are performing
     // but it may be invalid already (bug 4392)
