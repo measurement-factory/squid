@@ -1855,12 +1855,11 @@ bool
 TunnelStateData::doneAll() const
 {
 #if USE_ADAPTATION
-    // XXX: If the return...noConnections() condition further below is true,
-    // and there are no pre-read or read bytes buffered on either side,
-    // then it should not matter whether we are waiting for the adaptation --
-    // there is nothing to adapt in that case!
-    if (client.adaptationAccessWait || server.adaptationAccessWait)
-        return false;
+    // We ignore adaptationAccessWait because adaptation waiting can only start
+    // after we commitToServer(). At that point, true noConnections() result
+    // cannot change -- we will not open another to-server connection. And
+    // without client and server connections, it is probably best to abort any
+    // pending adaptation, even if we have some (pre)read virgin bytes to adapt.
 #endif
     return !transportWait && !proxyProtocolWait && !encryptionWait && !peerWait && noConnections();
 }
