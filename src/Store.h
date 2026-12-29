@@ -149,9 +149,8 @@ public:
     /// Makes the StoreEntry private and marks the corresponding entry
     /// for eventual removal from the Store.
     void releaseRequest(const bool shareable = false);
-    void negativeCache();
 
-    /// makePublic() but set negative-caching expiration times and flags (via negativeCache())
+    /// makePublic() but set negative-caching expiration times and flags
     void cacheNegatively();
 
     void invokeHandlers();

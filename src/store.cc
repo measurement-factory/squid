@@ -203,7 +203,23 @@ StoreEntry::clearPrivate()
 void
 StoreEntry::cacheNegatively()
 {
-    negativeCache();
+    // Set object for negative caching.
+    // Preserves any expiry information given by the server.
+    // In absence of proper expiry info it will set to expire immediately,
+    // or with HTTP-violations enabled the configured negative-TTL is observed
+    // XXX: should make the default for expires 0 instead of -1
+    // so we can distinguish "Expires: -1" from nothing.
+    if (expires <= 0)
+#if USE_HTTP_VIOLATIONS
+        expires = squid_curtime + Config.negativeTtl;
+#else
+        expires = squid_curtime;
+#endif
+    if (expires > squid_curtime) {
+        EBIT_SET(flags, ENTRY_NEGCACHED);
+        debugs(20, 6, "expires = " << expires << " +" << (expires-squid_curtime) << ' ' << *this);
+    }
+
     makePublic();
 }
 
@@ -1351,29 +1367,6 @@ StoreEntry::checkNegativeHit() const
         return 0;
 
     return 1;
-}
-
-/**
- * Set object for negative caching.
- * Preserves any expiry information given by the server.
- * In absence of proper expiry info it will set to expire immediately,
- * or with HTTP-violations enabled the configured negative-TTL is observed
- */
-void
-StoreEntry::negativeCache()
-{
-    // XXX: should make the default for expires 0 instead of -1
-    //      so we can distinguish "Expires: -1" from nothing.
-    if (expires <= 0)
-#if USE_HTTP_VIOLATIONS
-        expires = squid_curtime + Config.negativeTtl;
-#else
-        expires = squid_curtime;
-#endif
-    if (expires > squid_curtime) {
-        EBIT_SET(flags, ENTRY_NEGCACHED);
-        debugs(20, 6, "expires = " << expires << " +" << (expires-squid_curtime) << ' ' << *this);
-    }
 }
 
 int
