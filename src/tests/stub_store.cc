@@ -44,7 +44,6 @@ void StoreEntry::setPrivateKey(bool, bool, StoreEntry::EvictCached) STUB
 void StoreEntry::hideFromNewcomers() STUB
 void StoreEntry::expireNow() STUB
 void StoreEntry::releaseRequest(const bool) STUB
-void StoreEntry::negativeCache() STUB
 void StoreEntry::cacheNegatively() STUB
 void StoreEntry::swapOut() STUB
 void StoreEntry::swapOutFileClose(int) STUB
