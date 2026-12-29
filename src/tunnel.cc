@@ -1624,6 +1624,7 @@ TunnelStateData::copyRead(Connection &from, Connection &to, IOCB * const complet
 void
 TunnelStateData::Connection::importPreReadBytes(const SBuf &bytes)
 {
+    Assure(!reader);
     Assure(!len);
     Assure(!(bytesDestination && bytesDestination->producedSize()));
 
