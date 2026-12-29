@@ -1733,7 +1733,7 @@ StoreEntry::storeErrorResponse(HttpReply *reply)
         cacheNegatively();
     else
 #endif
-    releaseRequest(false);
+        releaseRequest(false);
 
     unlock("StoreEntry::storeErrorResponse");
 }
