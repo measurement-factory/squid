@@ -1138,6 +1138,21 @@ TunnelStateData::Connection::closeSilently(const ResetWhenClosing resetWhenClosi
         // It is possible that we are still in adaptationAccessWait! The bytes
         // we read can still be in the bytesDestination BodyPipe, waiting to be
         // adapted and/or written to the other tunnel side.
+
+        // XXX: We have removed our close handler, but, if we are the `client`,
+        // then ConnStateData::connStateClosed() will be called, ending that job
+        // and triggering premature ClientHttpRequest::logRequest(). If we later
+        // receive a blocking RESPMOD answer, it will not be access-logged:
+        // Logging code behind our http.valid() guards becomes unreachable.
+        // Moreover, destroyed ClientHttpRequest essentially invalidates raw
+        // server.size_ptr -- cbdata lock keeps ClientHttpRequest memory alive,
+        // but that object's destructor has been called.
+        //
+        // TODO: Tell ConnStateData that we are responsible for its termination,
+        // so that ConnStateData::connStateClosed() does not deleteThis()? Doing
+        // so will make us responsible for honoring Config.Timeout.lifetime,
+        // although current ConnStateData probably fails to do that for active
+        // requests, including tunnels (XXX?).
     }
 }
 
