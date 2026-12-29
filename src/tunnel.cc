@@ -1143,20 +1143,11 @@ TunnelStateData::Connection::closeSilently(const ResetWhenClosing resetWhenClosi
         // we read can still be in the bytesDestination BodyPipe, waiting to be
         // adapted and/or written to the other tunnel side.
 
-        // XXX: We have removed our close handler, but, if we are the `client`,
-        // then ConnStateData::connStateClosed() will be called, ending that job
-        // and triggering premature ClientHttpRequest::logRequest(). If we later
-        // receive a blocking RESPMOD answer, it will not be access-logged:
-        // Logging code behind our http.valid() guards becomes unreachable.
-        // Moreover, destroyed ClientHttpRequest essentially invalidates raw
-        // server.size_ptr -- cbdata lock keeps ClientHttpRequest memory alive,
-        // but that object's destructor has been called.
-        //
-        // TODO: Tell ConnStateData that we are responsible for its termination,
-        // so that ConnStateData::connStateClosed() does not deleteThis()? Doing
-        // so will make us responsible for honoring Config.Timeout.lifetime,
-        // although current ConnStateData probably fails to do that for active
-        // requests, including tunnels (XXX?).
+        // XXX: If we are the `client`: With the client-to-Squid connection
+        // closed in ConnStateData::keepRunningAfterClientClosure() mode, nobody
+        // monitors Config.Timeout.lifetime. This alleged bug probably exists
+        // even without keepRunningAfterClientClosure(): ConnStateData monitors
+        // other client timeouts while commSetConnTimeout() supports only one!
     }
 }
 
@@ -1813,6 +1804,9 @@ TunnelStateData::start()
 {
     AsyncJob::start();
 
+    if (http.valid() && http->getConn())
+        http->getConn()->keepRunningAfterClientClosure(); // our swanSong() will stop it
+
     if (committedToServer) {
         // Our tunnelStartShoveling() requires open server.conn. Something could
         // start closing that connection before we were called. However, we
@@ -1846,9 +1840,11 @@ TunnelStateData::swanSong()
     // ConnStateData pipeline should contain the CONNECT we are performing
     // but it may be invalid already (bug 4392)
     if (const auto h = http.valid()) {
-        if (const auto c = h->getConn())
+        if (const auto c = h->getConn()) {
             if (const auto ctx = c->pipeline.front())
                 ctx->finished();
+            Stop(c);
+        }
     }
 
     BodyConsumer::swanSong();

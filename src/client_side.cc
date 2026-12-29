@@ -502,6 +502,13 @@ httpRequestFree(void *data)
     delete http;
 }
 
+void
+ConnStateData::keepRunningAfterClientClosure()
+{
+    keepRunningAfterClientClosure_ = true; // may already be true
+    debugs(33, 3, "connStateClosed() will wait for handleStopRequest(): " << pipeline.count());
+}
+
 /* This is a handler normally called by comm_close() */
 void ConnStateData::connStateClosed(const CommCloseCbParams &)
 {
@@ -509,6 +516,15 @@ void ConnStateData::connStateClosed(const CommCloseCbParams &)
         clientConnection->noteClosure();
         // keep closed clientConnection for logging, clientdb cleanup, etc.
     }
+
+    if (keepRunningAfterClientClosure_) {
+        // The pipeline is empty() here if, for example,
+        // keepRunningAfterClientClosure() caller has emptied it already to
+        // avoid triggering default terminatelAll() and, hence, error logging.
+        debugs(33, 3, "waiting for handleStopRequest(): " << pipeline.count());
+        return;
+    }
+
     deleteThis("ConnStateData::connStateClosed");
 }
 

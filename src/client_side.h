@@ -118,6 +118,10 @@ public:
      */
     int64_t mayNeedToReadMoreBody() const;
 
+    /// Prevents clientConnection closure from ending this job. Idempotent.
+    /// \post The caller assumes the responsibility for explicitly stopping our job.
+    void keepRunningAfterClientClosure();
+
 #if USE_AUTH
     /**
      * Fetch the user details for connection based authentication
@@ -476,6 +480,10 @@ private:
     void storeTlsContextToCache(const SBuf &cacheKey, Security::ContextPointer &ctx);
     void handleSslBumpHandshakeError(const Security::IoResult &);
 #endif
+
+    /// Whether to prevent clientConnection closure from ending this job.
+    /// \sa keepRunningAfterClientClosure()
+    bool keepRunningAfterClientClosure_ = false;
 
     /// whether PROXY protocol header is still expected
     bool needProxyProtocolHeader_ = false;
