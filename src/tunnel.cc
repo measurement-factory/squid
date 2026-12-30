@@ -1282,8 +1282,9 @@ TunnelStateData::noteMoreBodyDataAvailable(BodyPipe::Pointer bp)
 void
 TunnelStateData::noteBodyProductionEnded(BodyPipe::Pointer bp)
 {
-    const auto gotEofForWritingToClient = (client.bytesSource == bp);
-    auto &side = gotEofForWritingToClient ? client : server;
+    // TODO: Encapsulate as sideConsumingFrom(bp).
+    const auto toClient = (client.bytesSource == bp);
+    auto &side = toClient ? client : server;
     if (bp->exhausted())
         side.sendEof();
     else
