@@ -176,6 +176,28 @@ bool BodyPipe::exhausted() const
     return !expectMoreAfter(theGetSize);
 }
 
+bool
+BodyPipe::productionEndedSuccessfully() const
+{
+    if (theProducer.set())
+        return false; // still producing
+
+    // XXX: Keep in sync with noteBodyProducerAborted() decision in
+    // scheduleBodyEndNotification() and with "can detect" assertion in
+    // clearProducer()
+    return bodySizeKnown() && bodySize() == thePutSize;
+}
+
+// TODO: Use or remove.
+bool
+BodyPipe::productionAborted() const
+{
+    if (theProducer.set())
+        return false; // still producing
+
+    return !productionEndedSuccessfully();
+}
+
 uint64_t BodyPipe::unproducedSize() const
 {
     return bodySize() - thePutSize; // bodySize() asserts that size is known

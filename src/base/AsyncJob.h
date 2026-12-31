@@ -44,6 +44,11 @@ public:
     /// successfully (i.e. without throwing).
     static void Start(const Pointer &job);
 
+    /// Asynchronously stops and destroys the given `job` (if any).
+    /// \pre Start(job) has been called
+    /// \sa mustStop() that should be used for stopping the current job (i.e. `this`)
+    static void Stop(const Pointer &job);
+
 protected:
     // XXX: temporary method to replace "delete this" in jobs-in-transition.
     // Will be replaced with calls to mustStop() when transition is complete.

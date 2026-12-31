@@ -27,6 +27,15 @@ AsyncJob::Start(const Pointer &job)
     job->started_ = true; // it is the attempt that counts
 }
 
+void
+AsyncJob::Stop(const Pointer &job)
+{
+    if (job.valid()) {
+        Assure(job->started_);
+        CallJobHere(93, 3, job, AsyncJob, handleStopRequest);
+    }
+}
+
 AsyncJob::AsyncJob(const char *aTypeName) :
     stopReason(nullptr), typeName(aTypeName), inCall(nullptr)
 {

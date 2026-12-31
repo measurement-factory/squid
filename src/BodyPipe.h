@@ -112,6 +112,15 @@ public:
     uint64_t producedSize() const { return thePutSize; }
     bool productionEnded() const { return !theProducer; }
 
+    /// Whether production ended with clearProducer(true) or equivalent, after
+    /// producing the expected number of body bytes.
+    /// \sa productionEnded(), productionAborted()
+    bool productionEndedSuccessfully() const;
+
+    /// Production ended with clearProducer(false) or equivalent.
+    /// \sa productionEnded(), productionEndedSuccessfully()
+    bool productionAborted() const;
+
     // called by producers
     void clearProducer(bool atEof); // aborts or sends eof
     size_t putMoreData(const char *buf, size_t size);

@@ -25,6 +25,13 @@ public:
     ~EncryptorAnswer(); ///< deletes error if it is still set
     Comm::ConnectionPointer conn; ///< peer connection (secured on success)
 
+    // XXX: Declaring this triggers "use of deleted function" errors, which
+    // means that AsyncCalls may copy these objects. Existing code probably
+    // avoids those copies, but that may silently change, resulting in lost
+    // answer.errors and the corresponding assertion failures (at best).
+    // \sa TunnelErrorPointer for a safer solution.
+    // EncryptorAnswer(const EncryptorAnswer &) = delete;
+
     /// answer recipients must clear the error member in order to keep its info
     /// XXX: We should refcount ErrorState instead of cbdata-protecting it.
     CbcPointer<ErrorState> error; ///< problem details (nil on success)
