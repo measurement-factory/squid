@@ -488,7 +488,7 @@ private:
 
     /* BodyProducer API */
     void noteMoreBodySpaceAvailable(RefCount<BodyPipe>) override;
-    void noteBodyConsumerAborted(RefCount<BodyPipe>) override { Assure(!"XXX: implement me"); }
+    void noteBodyConsumerAborted(RefCount<BodyPipe>) override;
 
     /* BodyConsumer API */
     void noteMoreBodyDataAvailable(BodyPipe::Pointer) override;
@@ -1327,6 +1327,25 @@ TunnelStateData::noteMoreBodySpaceAvailable(BodyPipe::Pointer bp)
         Assure(server.bytesDestinationActive == bp);
         copyServerBytes();
     }
+}
+
+void
+TunnelStateData::noteBodyConsumerAborted(BodyPipe::Pointer bp)
+{
+    const auto fromClient = (client.bytesDestination == bp);
+    // Sending RST is for writers. Writers get bytes from bytesSource. This
+    // expectation reflects that. The aborted body consumer is on the reader
+    // side, but the reader should not send a RST. It is the other side that is
+    // affected by reader's inability to deliver bytes (for writing).
+    auto &affectedSide = fromClient ? server : client;
+    Assure(affectedSide.expectingToResetWhenClosing());
+
+    auto error = std::make_unique<ErrorState>(ERR_CANNOT_FORWARD, Http::scServiceUnavailable, request.getRaw(), al);
+    // TODO: Use two details and reuse WITH_CLIENT/WITH_SERVER for the second one
+    static const auto fromClientDetail = MakeNamedErrorDetail("TUNNEL_BODY_ABORT_FROM_CLIENT");
+    static const auto fromServerDetail = MakeNamedErrorDetail("TUNNEL_BODY_ABORT_FROM_SERVER");
+    error->detailError(fromClient ? fromClientDetail : fromServerDetail);
+    endHarshly(error);
 }
 
 bool
