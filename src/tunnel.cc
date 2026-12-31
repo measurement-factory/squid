@@ -13,6 +13,7 @@
 #include "base/AsyncCallbacks.h"
 #include "base/CbcPointer.h"
 #include "base/JobWait.h"
+#include "base/RandomUuid.h"
 #include "base/Raw.h"
 #include "CachePeer.h"
 #include "cbdata.h"
@@ -44,6 +45,7 @@
 #include "proxyp/Header.h"
 #include "ResolvedPeers.h"
 #include "sbuf/SBuf.h"
+#include "sbuf/Stream.h"
 #include "security/BlindPeerConnector.h"
 #include "SquidConfig.h"
 #include "StatCounters.h"
@@ -1409,6 +1411,8 @@ TunnelStateData::startAdaptationAccessCheck()
 
     const HttpRequest::Pointer fakePutRequest = request->clone();
     fakePutRequest->method = Http::METHOD_PUT;
+    fakePutRequest->header.delByName("X-Tunnel-UUID");
+    fakePutRequest->header.putExt("X-Tunnel-UUID", ToSBuf(RandomUuid()).c_str());
     // XXX: A PUT request with an absolute URL needs a URL scheme, but the Uri
     // object cloned above lacks one because CONNECT URLs do not have an
     // explicit scheme. Consider using a relative URL instead of specifying a
