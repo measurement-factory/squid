@@ -275,6 +275,12 @@ public:
         /// bytes can be read/buffered
         bool exhausted() const { return !len && (receivedEof || !IsConnOpen(conn)); }
 
+        /// Whether we should write TCP RST to the socket (when/if possible).
+        /// If called after we closed the socket, returns what would have
+        /// happened if the socket was still open.
+        /// \sa sendEof()
+        bool expectingToResetWhenClosing() const;
+
         /// reacts to the external closure of our connection
         void noteClosure();
 
@@ -372,6 +378,8 @@ public:
 
         /// the registered close handler for the connection
         AsyncCall::Pointer closer;
+
+        bool sendResetAtEof_ = false; ///< whether to close via TCP RST after we are done reading
     };
 
     Connection client, server;
@@ -485,7 +493,7 @@ private:
     /* BodyConsumer API */
     void noteMoreBodyDataAvailable(BodyPipe::Pointer) override;
     void noteBodyProductionEnded(BodyPipe::Pointer) override;
-    void noteBodyProducerAborted(BodyPipe::Pointer) override { Assure(!"XXX: implement me"); }
+    void noteBodyProducerAborted(BodyPipe::Pointer) override;
 
 #if USE_ADAPTATION
 
@@ -1285,10 +1293,29 @@ TunnelStateData::noteBodyProductionEnded(BodyPipe::Pointer bp)
     // TODO: Encapsulate as sideConsumingFrom(bp).
     const auto toClient = (client.bytesSource == bp);
     auto &side = toClient ? client : server;
-    if (bp->exhausted())
+
+    if (bp->exhausted()) {
+        Assure(!side.expectingToResetWhenClosing());
         side.sendEof();
-    else
-        Assure(side.writer); // will sendEof() after finishing writing
+        return;
+    }
+
+    Assure(side.writer); // will sendEof() after finishing writing
+}
+
+void
+TunnelStateData::noteBodyProducerAborted(const BodyPipe::Pointer bp)
+{
+    const auto toClient = (client.bytesSource == bp);
+    auto &side = toClient ? client : server;
+    Assure(side.expectingToResetWhenClosing());
+
+    auto error = std::make_unique<ErrorState>(ERR_CANNOT_FORWARD, Http::scServiceUnavailable, request.getRaw(), al);
+    // TODO: Use two details and reuse WITH_CLIENT/WITH_SERVER for the second one
+    static const auto toClientDetail = MakeNamedErrorDetail("TUNNEL_BODY_ABORT_TO_CLIENT");
+    static const auto toServerDetail = MakeNamedErrorDetail("TUNNEL_BODY_ABORT_TO_SERVER");
+    error->detailError(toClient ? toClientDetail : toServerDetail);
+    endHarshly(error);
 }
 
 void
@@ -1300,6 +1327,12 @@ TunnelStateData::noteMoreBodySpaceAvailable(BodyPipe::Pointer bp)
         Assure(server.bytesDestinationActive == bp);
         copyServerBytes();
     }
+}
+
+bool
+TunnelStateData::Connection::expectingToResetWhenClosing() const
+{
+    return !(bytesSource && bytesSource->productionEndedSuccessfully() && bytesSource->exhausted());
 }
 
 void
@@ -1320,7 +1353,7 @@ TunnelStateData::Connection::writeAll()
         debugs(26, 5, "nothing to write");
 
         if (bytesSource->exhausted())
-            sendEof();
+            sendEof(); // no closure choice expectations to assert here: will send TCP RST or close nicely, as needed
 
         return;
     }
@@ -1429,12 +1462,15 @@ TunnelStateData::Connection::noteEof()
 {
     debugs(26, 3, "from " << *this);
     receivedEof = true;
-    if (sentEof)
-        closeSilently(ResetWhenClosing::off);
-    // else continue to write to this potentially half-closed connection and/or
-    // close it when we are told to sendEof().
-
     owner_->stopProducingFor(bytesDestinationActive, true);
+
+    if (sendResetAtEof_)
+        return closeSilently(ResetWhenClosing::on); // close a problematic connection that sendEof() could not
+
+    if (sentEof)
+        return closeSilently(ResetWhenClosing::off); // close a connection that sendEof() half-closed
+
+    // else continue to write to a connection that our peer has half-closed
 }
 
 void
@@ -1443,20 +1479,32 @@ TunnelStateData::Connection::sendEof()
     debugs(26, 3, "to " << *this);
     if (!sentEof && IsConnOpen(conn)) {
         if (writer) {
-            // sendEof() implies a successful closure, so this `writer` must be
-            // writing the last bytes; we cannot have any buffered bytes waiting
-            // for future writes. This condition also ensures that, after a
-            // successful write completion, our writeAll() will notice that
-            // there is nothing left to write and call sendEof() again.
-            Assure(bytesSource->exhausted());
+            // Wait for writing to end: Successful writeAll() will eventually call us again.
             return;
         }
 
-        sentEof = true;
-        if (receivedEof)
-            closeSilently(ResetWhenClosing::off);
-        else
+        // bytesSource produced everything, and we consumed everything produced
+        const auto signalSuccessfulWritingCompletion = !expectingToResetWhenClosing();
+
+        if (receivedEof) {
+            sentEof = true;
+            closeSilently(signalSuccessfulWritingCompletion ? ResetWhenClosing::off : ResetWhenClosing::on);
+            return;
+        }
+
+        if (signalSuccessfulWritingCompletion) {
+            sentEof = true;
             Comm::HalfClose(conn->fd);
+            return;
+        }
+
+        debugs(26, 5, "keep reading despite production problems at the bytesSource");
+        sendResetAtEof_ = true;
+        // Wait for noteEof(). It will be called by keepGoingAfterRead().
+        // Checking that we expect a keepGoingAfterRead() call is difficult, but
+        // all readers end up feeding bytesDestinationActive.
+        Assure(bytesDestinationActive);
+        Assure(bytesDestinationActive->stillProducing(owner_));
     }
 }
 
